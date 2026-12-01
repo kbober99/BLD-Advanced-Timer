@@ -34,7 +34,7 @@ function parseTime(v){ // "24.37", "1:02.5", "1:02:03.4" -> ms
 
 /* ===================== dane ===================== */
 const IDB_NAME="bld-timer", IDB_STORE="kv", SET_KEY="bld-timer-settings";
-const DEF_SET = {hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, showImported:false, postDlg:true, showNet:true, showHist:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
+const DEF_SET = {hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, showImported:false, dnfCustom:[], postDlg:true, showNet:true, showHist:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
 let SET = Object.assign({}, DEF_SET);
 let DB = {v:1, sessions:[], cur:null};
 function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(IDB_NAME,1); r.onupgradeneeded=()=>r.result.createObjectStore(IDB_STORE); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
@@ -384,17 +384,19 @@ function parsePairs(str, keepLtct){
 const isLtct = p => /[a-z]/.test(p||"");
 const firstDiff = (a,b) => { const n=Math.max(a.length,b.length); for(let i=0;i<n;i++) if(a[i]!==b[i]) return i; return -1; };
 /* ---- powód DNF ---- */
-const DNF_R=[["forg","Zapomniana"],["alg","Alg"],["audio","Audio"],["other","Inne"]];
-const dnfLabel=sv=>{ const r=DNF_R.find(x=>x[0]===sv.dr); return r ? (sv.dr==="other"&&sv.drt ? sv.drt : r[1]) : ""; };
+const DNF_BASE=[["forg","Zapomniana"],["alg","Alg"],["audio","Audio"]];
+const dnfReasons=()=>[...DNF_BASE, ...(SET.dnfCustom||[]).map(c=>[c.k,c.l]), ["other","Inne"]];
+const dnfLabel=sv=>{ if(!sv.dr) return ""; const r=dnfReasons().find(x=>x[0]===sv.dr); return sv.dr==="other" ? (sv.drt||"Inne") : r ? r[1] : (sv.drl||"(usunięta kategoria)"); };
 function dnfReasonHtml(sv, hint){
   return `<div class="dnfr ${sv.dr?"":"todo"}"><span class="small">${sv.dr?"Powód DNF:":"Co poszło nie tak? Wybierz powód DNF:"}</span>
-    <span class="seg">${DNF_R.map(([k,l],i)=>`<button data-dr="${k}" class="${sv.dr===k?"on":""}"${hint?` title="Alt+${i+1}"`:""}>${l}</button>`).join("")}</span>
+    <span class="seg">${dnfReasons().map(([k,l],i)=>`<button data-dr="${k}" class="${sv.dr===k?"on":""}"${hint&&i<9?` title="Alt+${i+1}"`:""}>${esc(l)}</button>`).join("")}${sv.dr&&!dnfReasons().some(x=>x[0]===sv.dr)?`<button class="on" disabled>${esc(dnfLabel(sv))}</button>`:""}</span>
     ${sv.dr==="other"?`<input type="text" id="drTxt" placeholder="opisz (opcjonalnie)" value="${esc(sv.drt||"")}" style="flex:1;min-width:120px">`:""}</div>`;
 }
 function dnfReasonBind(box, sv, onChange){
   if(box._dr){ box.removeEventListener("click", box._dr[0]); box.removeEventListener("change", box._dr[1]); }
   const onClick = e=>{ const b=e.target.closest("button[data-dr]"); if(!b) return;
     sv.dr = sv.dr===b.dataset.dr ? undefined : b.dataset.dr; if(!sv.dr) delete sv.dr; if(sv.dr!=="other") delete sv.drt;
+    const cr=(SET.dnfCustom||[]).find(c=>c.k===sv.dr); if(cr) sv.drl=cr.l; else delete sv.drl;
     saveDB(); anaMark(); const w=b.closest(".dnfr"); const tmp=document.createElement("div"); tmp.innerHTML=dnfReasonHtml(sv, true); w.replaceWith(tmp.firstElementChild); onChange && onChange();
     if(sv.dr==="other"){ const t=box.querySelector("#drTxt"); if(t) t.focus(); } };
   const onCh = e=>{ if(e.target.id==="drTxt"){ sv.drt=e.target.value.trim(); if(!sv.drt) delete sv.drt; saveDB(); onChange && onChange(); } };
@@ -513,7 +515,7 @@ function postSolve(sess, sv, after, forceMemo){
     q("#pSkipE").onchange=prev; q("#pSkipC").onchange=prev; prev(); }
   d.onkeydown=e=>{
     if(e.key==="Enter"){ e.preventDefault(); finish("ok"); return; }
-    if(e.altKey && sv.p===-1 && ["1","2","3","4"].includes(e.key)){ e.preventDefault(); const b=q(`#pDnf [data-dr="${DNF_R[+e.key-1][0]}"]`); if(b) b.click(); return; }
+    if(e.altKey && sv.p===-1 && /^[1-9]$/.test(e.key)){ e.preventDefault(); const r=dnfReasons()[+e.key-1]; const b=r&&q(`#pDnf [data-dr="${r[0]}"]`); if(b) b.click(); return; }
     if(e.ctrlKey && !e.altKey && ["1","2","3"].includes(e.key)){ e.preventDefault(); pen({"1":0,"2":2000,"3":-1}[e.key]); return; }
     if(e.code==="Space" && e.target.tagName!=="INPUT") e.preventDefault(); };
   d.oncancel=e=>{ e.preventDefault(); finish("x"); };
@@ -525,7 +527,9 @@ const askMemo = (sess, sv, after) => postSolve(sess, sv, after, true);
 function dnfStatsHtml(){
   const cnt={}, all=[]; for(const s of DB.sessions) if(!isM(s)) for(const sv of s.solves) if(sv.p===-1){ all.push(sv); const k=sv.dr||"_"; cnt[k]=(cnt[k]||0)+1; }
   if(!all.length) return "";
-  const rows=[...DNF_R.map(([k,l])=>[l,cnt[k]||0]), ["bez powodu", cnt._||0]];
+  const known=new Set(dnfReasons().map(r=>r[0])), gone={};
+  for(const s of DB.sessions) if(!isM(s)) for(const sv of s.solves) if(sv.p===-1 && sv.dr && !known.has(sv.dr)){ const l=sv.drl||"(usunięta kategoria)"; gone[l]=(gone[l]||0)+1; }
+  const rows=[...dnfReasons().map(([k,l])=>[esc(l),cnt[k]||0]), ...Object.entries(gone).map(([l,n])=>[esc(l)+` <span class="muted">(usunięta)</span>`,n]), ["bez powodu", cnt._||0]];
   return `<h3 class="h3" style="margin-top:16px">Powody DNF</h3><table class="sttab" style="max-width:360px"><thead><tr><th>Powód</th><th>DNF</th><th>udział</th></tr></thead><tbody>
     ${rows.map(([l,n])=>`<tr><th>${l}</th><td class="num">${n}</td><td class="num">${Math.round(100*n/all.length)}%</td></tr>`).join("")}</tbody></table>`;
 }
@@ -547,7 +551,8 @@ function renderDeepStats(){
     <p class="note">„Przed 1. włamaniem” = Twoje memo różni się tam, gdzie kostka nie daje wyboru — to zwykle pomyłka przy memo. Różnice po włamaniu oznaczają inny wybór celu włamania niż w Analizerze. Pominięte części (np. krawędzie) nie są liczone.</p>`+dnfStatsHtml();
 }
 function renderLast(){
-  const sess=cur(), box=$("lastBox"); const sv=sess.solves[sess.solves.length-1];
+  const box=$("lastBox"); box.innerHTML=""; return;     // karta ostatniej próby usunięta na prośbę zawodnika (szczegóły: klik w tabeli prób)
+  const sess=cur(); const sv=sess.solves[sess.solves.length-1];
   if(!sv || TM.lastSolveId!==sv.id){ box.innerHTML=""; return; }
   if(isM(sess)){
     const r=mbldRes(sv);
@@ -1248,7 +1253,12 @@ function applyLook(){
   const set=(k,v)=>{ if(v) r.setProperty(k,v); else r.removeProperty(k); };
   set("--ui-font", SET.uiFont); set("--timer-font", SET.timerFont); set("--timer-size", SET.timerSize); set("--scr-font", SET.scrFont); set("--scr-size", SET.scrSize);
 }
-function renderSettings(){
+function renderDnfSet(){
+  $("dnfList").innerHTML = DNF_BASE.map(r=>`<span class="dnfchip base">${esc(r[1])}</span>`).join("")
+    + (SET.dnfCustom||[]).map(c=>`<span class="dnfchip">${esc(c.l)}<button data-dnfdel="${c.k}" title="Usuń kategorię">✕</button></span>`).join("")
+    + `<span class="dnfchip base">Inne</span>`;
+}
+function renderSettings(){ renderDnfSet();
   $("setTheme").value=document.documentElement.dataset.theme||"dim"; $("setAskMemo").checked=!!SET.askMemo; $("setShowImp").checked=!!SET.showImported;
   $("setUiFont").value=SET.uiFont; $("setTimerFont").value=SET.timerFont; $("setTimerSize").value=SET.timerSize; $("setScrFont").value=SET.scrFont; $("setScrSize").value=SET.scrSize;
   $("setHold").value=SET.hold; $("setUpdate").value=SET.update; $("setSplit").value=SET.split?"1":"0"; $("setHide").value=SET.hideUi?"1":"0"; $("setRot").value=SET.rot?"1":"0"; $("setReveal").value=SET.reveal?"1":"0"; $("setPostDlg").value=SET.postDlg?"1":"0"; $("setShowNet").value=SET.showNet?"1":"0"; $("setShowHist").value=SET.showHist?"1":"0";
@@ -1268,6 +1278,12 @@ function bindSettings(){
   on("setUiFont", v=>{ SET.uiFont=v; applyLook(); }); on("setTimerFont", v=>{ SET.timerFont=v; applyLook(); }); on("setTimerSize", v=>{ SET.timerSize=v; applyLook(); });
   on("setScrFont", v=>{ SET.scrFont=v; applyLook(); }); on("setScrSize", v=>{ SET.scrSize=v; applyLook(); });
   $("setAskMemo").addEventListener("change", ()=>{ SET.askMemo=$("setAskMemo").checked; saveSet(); });
+  const addDnf=()=>{ const i=$("dnfNew"), l=i.value.trim().slice(0,30); if(!l) return;
+    SET.dnfCustom=SET.dnfCustom||[];
+    if(dnfReasons().some(r=>r[1].toLowerCase()===l.toLowerCase())){ toast("Taka kategoria już jest"); return; }
+    SET.dnfCustom.push({k:"c_"+uid(), l}); saveSet(); i.value=""; renderDnfSet(); };
+  $("dnfAdd").onclick=addDnf; $("dnfNew").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); addDnf(); } });
+  $("dnfList").onclick=e=>{ const b=e.target.closest("[data-dnfdel]"); if(!b) return; SET.dnfCustom=(SET.dnfCustom||[]).filter(c=>c.k!==b.dataset.dnfdel); saveSet(); renderDnfSet(); };
   $("setShowImp").addEventListener("change", ()=>{ SET.showImported=$("setShowImp").checked; saveSet(); renderSessSel(); });
   $("setTheme").addEventListener("change", ()=>{ const th=$("theme"); th.value=$("setTheme").value; th.dispatchEvent(new Event("change")); });
   $("theme").addEventListener("change", ()=>{ $("setTheme").value=$("theme").value; });

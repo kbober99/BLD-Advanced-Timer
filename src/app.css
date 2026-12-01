@@ -303,3 +303,9 @@ dialog.dlgpost{width:min(760px,calc(100vw - 32px))}
 .hcol .hk{display:flex;justify-content:center;overflow:visible}
 table th, table td{text-align:center!important}
 .sttab tbody th,.kvtab th{text-align:center!important}
+
+.dnflist{display:flex;flex-wrap:wrap;gap:6px}
+.dnfchip{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;font-size:13px}
+.dnfchip.base{color:var(--muted)}
+.dnfchip button{border:none;background:transparent;color:var(--muted);padding:0 0 0 2px;font-size:11px;cursor:pointer}
+.dnfchip button:hover{color:var(--bad)}
