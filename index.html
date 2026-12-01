@@ -1039,6 +1039,7 @@ table th, table td{text-align:center!important}
       <label class="ctl" title="Po każdej próbie 3BLD okno z czasem, +2/DNF/usuń, scramblem, Twoim memo (jeśli włączone w „Głęboka analiza”) i porównaniem z modelem Analizera">Okno po próbie <select id="setPostDlg"><option value="1">pokazuj</option><option value="0">nie pokazuj</option></select></label>
       <label class="ctl" title="Po ułożeniu pokazuje memo scrambla (pary, flipy, twisty, parity)">Memo po ułożeniu <select id="setReveal"><option value="1">pokazuj</option><option value="0">nie pokazuj</option></select></label>
     </div>
+    <label class="tog" style="margin-top:12px" title="Sesje zaimportowane z csTimera są zawsze dostępne w Analizie; tu decydujesz, czy widać je też w wyborze sesji timera"><input type="checkbox" id="setShowImp"><span>Pokazuj sesje zaimportowane z csTimera na liście sesji w timerze</span></label>
     <p class="note">Sterowanie: przytrzymaj <kbd>spację</kbd> aż czas zrobi się zielony i puść — start memo. W trakcie: <kbd>spacja</kbd> (lub dowolny klawisz) kończy memo, kolejne naciśnięcie zatrzymuje. <kbd>Esc</kbd> przerywa układanie (bez zapisu). Po ułożeniu: <kbd>Ctrl</kbd>+<kbd>1</kbd> OK, <kbd>Ctrl</kbd>+<kbd>2</kbd> +2, <kbd>Ctrl</kbd>+<kbd>3</kbd> DNF, <kbd>Ctrl</kbd>+<kbd>Z</kbd> usuń ostatnie. Na telefonie: dotknij i przytrzymaj pole timera.</p>
   </section>
   <details id="schemeBox" class="panel">
@@ -5619,7 +5620,7 @@ function parseTime(v){ // "24.37", "1:02.5", "1:02:03.4" -> ms
 
 /* ===================== dane ===================== */
 const IDB_NAME="bld-timer", IDB_STORE="kv", SET_KEY="bld-timer-settings";
-const DEF_SET = {hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, postDlg:true, showNet:true, showHist:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
+const DEF_SET = {hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, showImported:false, postDlg:true, showNet:true, showHist:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
 let SET = Object.assign({}, DEF_SET);
 let DB = {v:1, sessions:[], cur:null};
 function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(IDB_NAME,1); r.onupgradeneeded=()=>r.result.createObjectStore(IDB_STORE); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
@@ -5664,6 +5665,20 @@ function avgOf(vals, k){ // ao5/ao12: odcina ceil(5%) z każdej strony
   const mid=a.slice(tr, k-tr); if(mid.some(v=>v===Infinity)) return Infinity;
   return mid.reduce((x,y)=>x+y,0)/mid.length;
 }
+/* ile trzeba ułożyć w następnej próbie, żeby pobić najlepszy wynik sesji (null = niemożliwe / brak danych) */
+function needNext(vals, k, fn, best){
+  if(best==null) return null;
+  if(k===1){ if(best===Infinity) return {any:true}; const x=Math.floor((best-1)/10)*10; return x>0 ? {x} : null; }
+  if(vals.length < k-1) return null;
+  const prev=vals.slice(-(k-1)), f=x=>fn([...prev, x], k);
+  if(f(Infinity) < best) return {any:true};
+  const lim=1e6; if(!(f(0) < best)) return null;            // nawet 0.00 nie wystarcza
+  let lo=0, hi=lim;                                          // w krokach co 10 ms
+  if(f(hi*10) < best) return {nodnf:true};
+  while(hi-lo>1){ const m=(lo+hi)>>1; if(f(m*10) < best) lo=m; else hi=m; }
+  return lo>0 ? {x:lo*10} : null;
+}
+const needFmt = r => !r ? "–" : r.any ? `<span class="muted" title="pobijesz nawet z DNF">dowolny</span>` : r.nodnf ? `<span class="muted">bez DNF</span>` : `&lt; ${fmt(r.x+10)}`;
 function meanOf(vals){ if(!vals.length) return null; if(vals.some(v=>v===Infinity)) return Infinity; return vals.reduce((x,y)=>x+y,0)/vals.length; }
 function rolling(vals, k, fn){ let best=null, last=null; for(let i=k;i<=vals.length;i++){ const v=fn(vals.slice(i-k,i), k); last=v; if(v!=null && (best==null || v<best)) best=v; } return {cur:last, best}; }
 
@@ -6191,14 +6206,14 @@ function openMbldResult(r){
 function renderSessSel(){
   const sel=$("sessSel");
   const ev=cur().event;
-  sel.innerHTML = DB.sessions.filter(s=>s.event===ev).map(s=>`<option value="${s.id}" ${s.id===DB.cur?"selected":""}>${esc(s.name)} (${s.solves.length})</option>`).join("")
+  sel.innerHTML = DB.sessions.filter(s=>s.event===ev && (SET.showImported || !s.src || s.id===DB.cur)).map(s=>`<option value="${s.id}" ${s.id===DB.cur?"selected":""}>${esc(s.name)} (${s.solves.length})</option>`).join("")
     + `<option value="__new">＋ nowa sesja ${EV[ev]}</option>`;
   document.querySelectorAll("#evBar button").forEach(b=>b.classList.toggle("on", b.dataset.ev===ev));
 }
 function switchEvent(ev){
   if(!EV[ev] || cur().event===ev) return;
   DB.lastByEv = DB.lastByEv || {}; DB.lastByEv[cur().event]=DB.cur;
-  let s = DB.sessions.find(x=>x.id===DB.lastByEv[ev] && x.event===ev) || DB.sessions.find(x=>x.event===ev);
+  let s = DB.sessions.find(x=>x.id===DB.lastByEv[ev] && x.event===ev) || DB.sessions.find(x=>x.event===ev && (SET.showImported || !x.src));
   if(!s){ s=newSession(EV[ev], ev); DB.sessions.push(s); anaMark(); }
   switchSession(s.id);
 }
@@ -6249,8 +6264,12 @@ function renderStats(){
   let streak=0, bestStreak=0, run=0; for(const v of vals){ if(v!==Infinity){ run++; bestStreak=Math.max(bestStreak,run); } else run=0; } streak=run;
   const acc = n ? ok.length/n : null;
   const lastN = k => { const a=vals.slice(-k); return a.length ? Math.round(100*a.filter(v=>v!==Infinity).length/a.length)+"%" : "–"; };
-  el.innerHTML = statsTable(["bieżące","najlepsze"], [
-      ["czas", fmt(single.cur), fmt(single.best)], ["mo3", fmt(mo3.cur), fmt(mo3.best)], ["ao5", fmt(ao5.cur), fmt(ao5.best)], ["ao12", fmt(ao12.cur), fmt(ao12.best)]]);
+  const tip = `title="Wynik następnej próby potrzebny, żeby pobić najlepszy wynik sesji"`;
+  el.innerHTML = statsTable(["bieżące","najlepsze",`<span ${tip}>potrzebne</span>`], [
+      ["czas", fmt(single.cur), fmt(single.best), needFmt(needNext(vals,1,null,single.best))],
+      ["mo3", fmt(mo3.cur), fmt(mo3.best), needFmt(needNext(vals,3,meanOf,mo3.best))],
+      ["ao5", fmt(ao5.cur), fmt(ao5.best), needFmt(needNext(vals,5,avgOf,ao5.best))],
+      ["ao12", fmt(ao12.cur), fmt(ao12.best), needFmt(needNext(vals,12,avgOf,ao12.best))]]);
   const srt=[...ok].sort((a,b)=>a-b), med = srt.length ? (srt.length%2 ? srt[(srt.length-1)/2] : (srt[srt.length/2-1]+srt[srt.length/2])/2) : null;
   $("tSum").innerHTML = `<table class="sttab sumtab"><thead><tr><th>Udane</th><th>Skuteczność</th><th>Śr. udanych</th><th>Mediana udanych</th></tr></thead>
     <tbody><tr><td>${ok.length} / ${n}</td><td>${acc==null?"–":Math.round(acc*100)+"%"}</td><td>${fmt(avg(ok))}</td><td>${fmt(med)}</td></tr></tbody></table>`;
@@ -6816,7 +6835,7 @@ function applyLook(){
   set("--ui-font", SET.uiFont); set("--timer-font", SET.timerFont); set("--timer-size", SET.timerSize); set("--scr-font", SET.scrFont); set("--scr-size", SET.scrSize);
 }
 function renderSettings(){
-  $("setTheme").value=document.documentElement.dataset.theme||"dim"; $("setAskMemo").checked=!!SET.askMemo;
+  $("setTheme").value=document.documentElement.dataset.theme||"dim"; $("setAskMemo").checked=!!SET.askMemo; $("setShowImp").checked=!!SET.showImported;
   $("setUiFont").value=SET.uiFont; $("setTimerFont").value=SET.timerFont; $("setTimerSize").value=SET.timerSize; $("setScrFont").value=SET.scrFont; $("setScrSize").value=SET.scrSize;
   $("setHold").value=SET.hold; $("setUpdate").value=SET.update; $("setSplit").value=SET.split?"1":"0"; $("setHide").value=SET.hideUi?"1":"0"; $("setRot").value=SET.rot?"1":"0"; $("setReveal").value=SET.reveal?"1":"0"; $("setPostDlg").value=SET.postDlg?"1":"0"; $("setShowNet").value=SET.showNet?"1":"0"; $("setShowHist").value=SET.showHist?"1":"0";
 }
@@ -6835,6 +6854,7 @@ function bindSettings(){
   on("setUiFont", v=>{ SET.uiFont=v; applyLook(); }); on("setTimerFont", v=>{ SET.timerFont=v; applyLook(); }); on("setTimerSize", v=>{ SET.timerSize=v; applyLook(); });
   on("setScrFont", v=>{ SET.scrFont=v; applyLook(); }); on("setScrSize", v=>{ SET.scrSize=v; applyLook(); });
   $("setAskMemo").addEventListener("change", ()=>{ SET.askMemo=$("setAskMemo").checked; saveSet(); });
+  $("setShowImp").addEventListener("change", ()=>{ SET.showImported=$("setShowImp").checked; saveSet(); renderSessSel(); });
   $("setTheme").addEventListener("change", ()=>{ const th=$("theme"); th.value=$("setTheme").value; th.dispatchEvent(new Event("change")); });
   $("theme").addEventListener("change", ()=>{ $("setTheme").value=$("theme").value; });
   $("setSub").onclick=e=>{ const b=e.target.closest("button[data-sp]"); if(!b) return; document.querySelectorAll("#setSub button").forEach(x=>x.classList.toggle("on", x===b));
