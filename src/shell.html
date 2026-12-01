@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BLD Timer</title>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("bld-theme")||"dim";}catch(e){document.documentElement.dataset.theme="dim";}</script>
+<style>
+/*@@ANA_CSS@@*/
+/*@@APP_CSS@@*/
+</style>
+</head>
+<body>
+<header class="topbar">
+  <h1>BLD Timer <span>· 3BLD / MBLD</span></h1>
+  <nav id="nav">
+    <button data-view="timer" class="on">Timer</button>
+    <button data-view="ana">Analiza</button>
+    <button data-view="scr">Scrambler</button>
+    <button data-view="set">Ustawienia</button>
+  </nav>
+  <div class="spacer"></div>
+  <span id="genStatus2" class="status busy">Generator: ładowanie…</span>
+  <select id="theme" title="Motyw" style="font-size:12px;padding:3px 6px">
+    <option value="light">Jasny</option><option value="dim">Przyciemniony</option><option value="dark">Ciemny</option><option value="nord">Nord</option><option value="solar">Solarized (jasny)</option><option value="violet">Fiolet (jak generator)</option><option value="forest">Las</option><option value="contrast">Wysoki kontrast</option>
+  </select>
+</header>
+
+<!-- ===================== TIMER ===================== -->
+<div id="view-timer" class="view tview">
+  <aside class="tside">
+    <div id="evBar" class="evbar">
+      <button data-ev="333ni" class="on">3BLD</button>
+      <button data-ev="444bf" disabled title="Wkrótce">4BLD</button>
+      <button data-ev="555bf" disabled title="Wkrótce">5BLD</button>
+      <button data-ev="333mbf">MBLD</button>
+    </div>
+    <div class="sessbar">
+      <select id="sessSel" title="Sesja"></select>
+      <button id="sessNew" title="Nowa sesja">＋</button>
+      <button id="sessMore" title="Opcje sesji">⋯</button>
+    </div>
+    <div id="sessOpts" class="sessopts hidden">
+      <div class="row"><input type="text" id="sessName" placeholder="nazwa sesji"><button id="sessRename">Zmień nazwę</button></div>
+      <div class="row small muted" id="sessInfo"></div>
+      <div class="row"><button id="sessExport">Eksport sesji</button><button id="sessDel" class="danger">Usuń sesję</button></div>
+    </div>
+    <div id="tStats" class="tstats"></div>
+    <div class="tlisthead"><span id="tListTitle">Próby sesji</span><button class="linkbtn" id="addManual">+ dodaj ręcznie</button></div>
+    <div class="tlist"><table id="tList"></table></div>
+    <div id="tSum" class="tsum"></div>
+  </aside>
+  <section class="tmain">
+    <div class="scrbar">
+      <div class="scrtools">
+        <span id="evBadge" class="evbadge">3BLD</span>
+        <span id="scrBadge"></span>
+        <span class="spacer"></span>
+        <button id="scrPrev" title="Poprzedni scramble">◀</button>
+        <button id="scrNext" title="Nowy scramble">Nowy ▶</button>
+        <button id="scrEdit" title="Wpisz własny scramble">✎</button>
+        <button id="scrCopy" title="Kopiuj scramble">⧉</button>
+      </div>
+      <div id="scrText" class="scrtext muted">Ładowanie generatora…</div>
+      <div id="mbldBar" class="mbldbar hidden">
+        <label class="small muted" style="display:flex;gap:6px;align-items:center">Liczba kostek <input type="number" id="mbldN" min="2" max="100" value="10"></label>
+        <button id="mbldShow">Pokaż scramble</button>
+        <button id="mbldPrint">Drukuj</button>
+        <button id="mbldNew">Nowy zestaw</button>
+        <span id="mbldLimit" class="small muted"></span>
+      </div>
+    </div>
+    <div id="timerArea" class="tarea">
+      <div id="timer" class="timer">0.00</div>
+      <div id="timerSub" class="tsub"></div>
+      <div id="timerHint" class="thint"></div>
+    </div>
+    <div class="tfoot">
+      <div id="lastBox" class="lastbox"></div>
+      <div id="tWidgets" class="twidgets">
+        <div class="tbox" id="wNet"><div class="tboxh"><span>Siatka scrambla</span><button class="wx" data-wx="showNet" title="Ukryj (włączysz w Ustawieniach)">✕</button></div><div id="tNet"></div></div>
+        <div class="tbox thistbox" id="wHist"><div class="tboxh"><span id="tHistH">Rozkład sukcesów</span><button class="wx" data-wx="showHist" title="Ukryj (włączysz w Ustawieniach)">✕</button></div><div id="tHist"></div></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- ===================== ANALIZA ===================== -->
+<div id="view-ana" class="view hidden">
+<main>
+  <div class="anaswitch">
+    <button data-anatab="3bld" class="on">3BLD — analiza segmentów</button>
+    <button data-anatab="mbld">MBLD</button>
+    <span class="spacer"></span>
+    <span class="small muted" id="anaSwitchNote"></span>
+  </div>
+  <div id="ana3">
+<!--@@ANA_DOM@@-->
+  </div>
+  <div id="anaM" class="hidden">
+    <section class="panel">
+      <div class="row">
+        <label class="ctl">Dane <select id="mScope"><option value="cur">bieżąca sesja MBLD</option><option value="all">wszystkie sesje MBLD</option></select></label>
+        <label class="ctl">Od daty <input type="date" id="mFrom"></label>
+        <label class="ctl">Do daty <input type="date" id="mTo"></label>
+      </div>
+    </section>
+    <div id="mBody"></div>
+  </div>
+</main>
+</div>
+
+<!-- ===================== SCRAMBLER ===================== -->
+<div id="view-scr" class="view hidden">
+<main>
+  <div class="sgen">
+    <section class="panel">
+      <div class="row" style="gap:6px;margin-bottom:6px">
+        <b style="font-size:14px">Filtry scrambla</b><span class="spacer"></span>
+        <button id="pSave" title="Zapisz preset do pliku .json">Zapisz preset</button>
+        <button id="pLoad" title="Wczytaj preset .json (także z BLD Scramble Generatora)">Wczytaj</button>
+        <button id="pReset" class="danger" title="Wyczyść wszystkie filtry">Wyczyść</button>
+      </div>
+      <div class="fgrid">
+        <div><div class="sechead">Krawędzie</div><div id="fEdge"></div></div>
+        <div><div class="sechead">Rogi</div><div id="fCorner"></div></div>
+      </div>
+      <div class="sechead">Pozostałe</div>
+      <div id="fOther"></div>
+      <details id="advBox" style="margin-top:10px">
+        <summary class="small" style="cursor:pointer">Zaawansowane: konkretne elementy, pary memo, LTCT</summary>
+        <div class="fgrid">
+          <div id="advEdge"></div>
+          <div id="advCorner"></div>
+        </div>
+        <p class="note">Pary i kody LTCT wpisujesz w swoim schemacie oznaczeń (Ustawienia). Enter dodaje, 📂 wczytuje listę z pliku .txt (jedna wartość w linii). Filtr par memo wymusza 0 cycle breaków danego typu (jak w generatorze).</p>
+      </details>
+      <div id="fConflict" class="note warn"></div>
+      <div class="row" style="margin-top:12px;gap:8px">
+        <label class="small muted" style="display:flex;gap:6px;align-items:center">Liczba <input type="number" id="sN" min="1" max="500" value="10" style="width:70px"></label>
+        <label class="small muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="sRot" checked> losowa orientacja (Rw/Fw + Uw)</label>
+      </div>
+      <div class="row" style="margin-top:10px;gap:8px">
+        <button id="sGo" class="primary">Generuj listę</button>
+        <button id="sUse" title="Każdy kolejny scramble w timerze będzie spełniał te filtry">Użyj filtra w timerze</button>
+      </div>
+      <p class="note" id="sUseNote"></p>
+    </section>
+    <section>
+      <div class="panel" id="sHead">
+        <div class="row" style="gap:8px">
+          <span id="sCount" class="small muted">Ustaw filtry i kliknij „Generuj listę”.</span>
+          <span class="spacer"></span>
+          <button id="sCancel" class="hidden">Przerwij</button>
+          <button id="sCopy" class="hidden">Kopiuj wszystkie</button>
+          <button id="sTxt" class="hidden">Eksport .txt</button>
+          <button id="sTrain" class="hidden primary">Trenuj w timerze</button>
+        </div>
+        <div class="pbar2 hidden" id="sBar"><i></i></div>
+      </div>
+      <div id="sRes" class="sres"></div>
+    </section>
+  </div>
+</main>
+</div>
+
+<!-- ===================== USTAWIENIA ===================== -->
+<div id="view-set" class="view hidden">
+<main>
+  <nav class="setsub" id="setSub">
+    <button data-sp="gen" class="on">Ogólne</button>
+    <button data-sp="deep">Głęboka analiza ułożenia</button>
+  </nav>
+  <div id="sp-deep" class="hidden">
+    <section class="panel">
+      <h3 class="h3">Głęboka analiza ułożenia</h3>
+      <p class="note" style="margin:0 0 12px">Miejsce na dokładniejsze analizy pojedynczych prób. Kolejne opcje będą dochodzić tutaj.</p>
+      <label class="tog"><input type="checkbox" id="setAskMemo"><span>Podaj memo po próbie</span></label>
+      <p class="note">W oknie po próbie (Ustawienia → Ogólne → Timer → „Okno po próbie”) pojawią się pola na Twoje memo, po jednym małym polu na parę liter. Pola są wstępnie wypełnione memo zaproponowanym przez Analizer — jeśli włamywałeś się inaczej, popraw pary od miejsca, w którym memo się różni. „Pomiń” przy krawędziach lub rogach zapisuje tylko drugą część (wybór jest zapamiętywany). Dzięki temu widać, gdzie robisz włamania inaczej niż Analizer i czy to wpływa na skuteczność.</p>
+      <div id="deepStats" style="margin-top:12px"></div>
+    </section>
+  </div>
+  <div id="sp-gen">
+  <section class="panel">
+    <h3 class="h3">Wygląd</h3>
+    <div class="row" style="gap:18px;align-items:flex-end">
+      <label class="ctl">Motyw <select id="setTheme"><option value="light">Jasny</option><option value="dim">Przyciemniony</option><option value="dark">Ciemny</option><option value="nord">Nord</option><option value="solar">Solarized (jasny)</option><option value="violet">Fiolet (jak generator)</option><option value="forest">Las</option><option value="contrast">Wysoki kontrast</option></select></label>
+      <label class="ctl">Czcionka interfejsu <select id="setUiFont">
+        <option value="">systemowa</option><option value='"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif'>Segoe / Roboto / Arial</option>
+        <option value='Verdana,Geneva,sans-serif'>Verdana</option><option value='"Trebuchet MS",Tahoma,sans-serif'>Trebuchet</option>
+        <option value='Georgia,"Times New Roman",serif'>Georgia (szeryfowa)</option><option value='ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace'>monospace</option></select></label>
+      <label class="ctl">Czcionka timera <select id="setTimerFont">
+        <option value="">monospace (domyślna)</option><option value='"JetBrains Mono","Fira Code",Consolas,Menlo,monospace'>JetBrains Mono / Consolas</option>
+        <option value='"Courier New",Courier,monospace'>Courier New</option><option value='system-ui,-apple-system,"Segoe UI",Roboto,sans-serif'>bezszeryfowa (systemowa)</option>
+        <option value='"Arial Black","Helvetica Neue",Arial,sans-serif'>Arial Black</option><option value='Impact,"Arial Narrow Bold",sans-serif'>Impact</option>
+        <option value='Georgia,"Times New Roman",serif'>Georgia</option></select></label>
+      <label class="ctl">Rozmiar timera <select id="setTimerSize"><option value="">auto</option><option value="72px">mały</option><option value="120px">średni</option><option value="170px">duży</option><option value="230px">bardzo duży</option></select></label>
+      <label class="ctl">Czcionka scrambla <select id="setScrFont">
+        <option value="">monospace (domyślna)</option><option value='"Courier New",Courier,monospace'>Courier New</option>
+        <option value='system-ui,-apple-system,"Segoe UI",Roboto,sans-serif'>bezszeryfowa</option><option value='Georgia,serif'>Georgia</option></select></label>
+      <label class="ctl">Rozmiar scrambla <select id="setScrSize"><option value="">auto</option><option value="16px">mały</option><option value="22px">średni</option><option value="30px">duży</option></select></label>
+    </div>
+    <p class="note">Czcionki są brane z systemu (plik działa offline) — jeśli jakiejś nie masz, przeglądarka użyje podobnej.</p>
+  </section>
+  <section class="panel">
+    <h3 class="h3">Timer</h3>
+    <div class="row" style="gap:18px;align-items:flex-end">
+      <label class="ctl">Przytrzymanie spacji przed startem (s) <input type="number" id="setHold" min="0" max="2" step="0.05" style="width:90px"></label>
+      <label class="ctl">Czas w trakcie układania <select id="setUpdate"><option value="full">pełny (0.01)</option><option value="tenth">dziesiąte (0.1)</option><option value="sec">sekundy</option><option value="none">ukryty</option></select></label>
+      <label class="ctl" title="Pierwsze naciśnięcie w trakcie układania kończy memo, drugie zatrzymuje timer (jak fazy w csTimerze)">Podział memo / wykonanie <select id="setSplit"><option value="1">tak (2 naciśnięcia)</option><option value="0">nie</option></select></label>
+      <label class="ctl">Interfejs w trakcie <select id="setHide"><option value="1">ukryj</option><option value="0">przyciemnij</option></select></label>
+      <label class="ctl">Orientacja w scramblu <select id="setRot"><option value="1">losowa (Rw/Fw + Uw, jak WCA)</option><option value="0">bez sufiksu</option></select></label>
+      <label class="ctl">Siatka scrambla <select id="setShowNet"><option value="1">pokazuj</option><option value="0">ukryj</option></select></label>
+      <label class="ctl">Rozkład sukcesów <select id="setShowHist"><option value="1">pokazuj</option><option value="0">ukryj</option></select></label>
+      <label class="ctl" title="Po każdej próbie 3BLD okno z czasem, +2/DNF/usuń, scramblem, Twoim memo (jeśli włączone w „Głęboka analiza”) i porównaniem z modelem Analizera">Okno po próbie <select id="setPostDlg"><option value="1">pokazuj</option><option value="0">nie pokazuj</option></select></label>
+      <label class="ctl" title="Po ułożeniu pokazuje memo scrambla (pary, flipy, twisty, parity)">Memo po ułożeniu <select id="setReveal"><option value="1">pokazuj</option><option value="0">nie pokazuj</option></select></label>
+    </div>
+    <p class="note">Sterowanie: przytrzymaj <kbd>spację</kbd> aż czas zrobi się zielony i puść — start memo. W trakcie: <kbd>spacja</kbd> (lub dowolny klawisz) kończy memo, kolejne naciśnięcie zatrzymuje. <kbd>Esc</kbd> przerywa układanie (bez zapisu). Po ułożeniu: <kbd>Ctrl</kbd>+<kbd>1</kbd> OK, <kbd>Ctrl</kbd>+<kbd>2</kbd> +2, <kbd>Ctrl</kbd>+<kbd>3</kbd> DNF, <kbd>Ctrl</kbd>+<kbd>Z</kbd> usuń ostatnie. Na telefonie: dotknij i przytrzymaj pole timera.</p>
+  </section>
+  <!--@@SCHEME_BOX@@-->
+  <section class="panel">
+    <h3 class="h3">Dane</h3>
+    <p class="note" style="margin:0 0 10px">Wszystko jest zapisywane tylko w tej przeglądarce (IndexedDB). Rób kopie zapasowe — szczególnie przed wyczyszczeniem danych przeglądarki.</p>
+    <div class="row" style="gap:8px">
+      <button id="dImport">Importuj (csTimer .txt / .csv / kopia BLD Timera)</button>
+      <button id="dExportCs" title="Plik w formacie kopii zapasowej csTimera — da się go wczytać w csTimerze">Eksport do csTimera</button>
+      <button id="dExportJson" title="Pełna kopia (z wynikami MBLD i oznaczonymi kostkami)">Pełna kopia (.json)</button>
+      <span class="spacer"></span>
+      <button id="dClear" class="danger">Usuń wszystkie dane</button>
+    </div>
+    <p id="dMsg" class="note"></p>
+  </section>
+  </div>
+</main>
+</div>
+
+<!-- ===================== DIALOGI ===================== -->
+<dialog id="dlgSolve" class="dlg"></dialog>
+<dialog id="dlgMbld" class="dlg"></dialog>
+<dialog id="dlgList" class="dlg"></dialog>
+<dialog id="dlgEdit" class="dlg"></dialog>
+<dialog id="dlgPost" class="dlg dlgpost"></dialog>
+<input type="file" id="impFile" multiple accept=".txt,.json,.csv" class="hidden">
+<input type="file" id="presetFile" accept=".json" class="hidden">
+<input type="file" id="tagFile" accept=".txt" class="hidden">
+<div id="toast" class="toast"></div>
+
+<script id="src-cubejs">
+/*@@CUBEJS@@*/
+</script>
+<script id="src-cubesolve">
+/*@@CUBESOLVE@@*/
+</script>
+<script id="src-engine">
+/*@@ENGINE@@*/
+</script>
+<script id="src-worker">
+/*@@WORKER@@*/
+</script>
+<script>
+/*@@ANA_JS@@*/
+</script>
+<script>
+/*@@APP_JS@@*/
+</script>
+</body>
+</html>

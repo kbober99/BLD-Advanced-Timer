@@ -1,0 +1,30 @@
+# BLD Advanced Timer
+
+Timer do **3BLD** i **MBLD** (4BLD i 5BLD w przygotowaniu) z analizą memo, generatorem scrambli z filtrami i analizą segmentów.
+Całość działa offline jako jeden plik `index.html`. Dane zapisują się tylko w przeglądarce (IndexedDB).
+
+**Strona:** https://kbober99.github.io/BLD-Advanced-Timer/
+
+## Funkcje
+
+- Timer na spację z podziałem na memo i wykonanie. Po próbie otwiera się okno z czasem, przyciskami +2/DNF, powodem DNF, Twoim memo (pary, LTCT) i porównaniem z modelem.
+- Scramble random-state (cubejs, Kociemba) w orientacji WCA. Pod ręką masz siatkę scrambla i rozkład sukcesów.
+- MBLD: wynik (np. 8/10) podajesz po zatrzymaniu czasu, punkty liczone są według zasad WCA.
+- Scrambler z filtrami (targety, flipy, twisty, cycle breaki, parity, float bufora rogów, pary memo, LTCT) i presetami.
+- Analiza segmentów (drzewo, pary, regresja), liczona na sesjach z timera i sesjach zaimportowanych.
+- Import i eksport: kopia zapasowa csTimera (.txt), CSV oraz pełna kopia w formacie JSON.
+
+## Budowanie
+
+Plik `index.html` składa się ze źródeł w katalogu `src/`:
+
+```
+cd src
+python3 build.py            # zapisuje ../index.html
+```
+
+- `src/app.js`, `app.css`, `shell.html` to aplikacja timera.
+- `src/engine.js` to silnik memo BLD (port skryptów Pythona).
+- `src/worker.js` to generator scrambli działający w Web Workerze.
+- `src/analyzer_source.html` to analizator „BLD Segmenty”, wklejany i łatany w czasie budowania.
+- `src/vendor/cubejs` to [cubejs](https://github.com/ldez/cubejs) na licencji MIT.

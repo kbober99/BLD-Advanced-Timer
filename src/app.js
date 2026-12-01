@@ -1,0 +1,1321 @@
+/* ===================== BLD Timer — aplikacja ===================== */
+(function(){
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s??"").replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const pad2 = n => String(n).padStart(2,"0");
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,7);
+const EV = {"333ni":"3BLD", "333mbf":"MBLD"};
+const isM = sess => sess && sess.event==="333mbf";
+function toast(t, ms){ const el=$("toast"); el.textContent=t; el.classList.add("on"); clearTimeout(toast._t); toast._t=setTimeout(()=>el.classList.remove("on"), ms||2200); }
+function download(name, text, type){ const blob=new Blob([text],{type:type||"text/plain;charset=utf-8"}); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),1500); }
+async function copyText(t){ try{ await navigator.clipboard.writeText(t); return true; }catch(_){ const ta=document.createElement("textarea"); ta.value=t; document.body.appendChild(ta); ta.select(); let ok=false; try{ ok=document.execCommand("copy"); }catch(__){} ta.remove(); return ok; } }
+const stamp = () => { const d=new Date(); return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}_${pad2(d.getHours())}-${pad2(d.getMinutes())}`; };
+function openDlg(d){ if(d.showModal){ if(!d.open) d.showModal(); } else d.setAttribute("open",""); }
+function closeDlg(d){ if(d.close) d.close(); else d.removeAttribute("open"); }
+
+/* ===================== formatowanie czasu ===================== */
+function fmt(ms, opt){
+  if(ms==null || Number.isNaN(ms)) return "–";
+  if(ms===Infinity) return "DNF";
+  const neg = ms<0; ms=Math.abs(ms);
+  let cs = Math.floor(ms/10);
+  const h=Math.floor(cs/360000), m=Math.floor(cs/6000)%60, s=Math.floor(cs/100)%60, c=cs%100;
+  let out = h ? `${h}:${pad2(m)}:${pad2(s)}` : m ? `${m}:${pad2(s)}` : `${s}`;
+  if(!(opt && opt.noCs)) out += "." + pad2(c);
+  return (neg?"−":"") + out;
+}
+const fmtDate = ts => { const d=new Date(ts); return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
+function parseTime(v){ // "24.37", "1:02.5", "1:02:03.4" -> ms
+  v=String(v||"").trim().replace(",","."); if(!v) return null;
+  const p=v.split(":"); if(p.length>3 || p.some(x=>x===""||isNaN(+x))) return NaN;
+  return Math.round(p.reduce((a,x)=>a*60+(+x),0)*1000);
+}
+
+/* ===================== dane ===================== */
+const IDB_NAME="bld-timer", IDB_STORE="kv", SET_KEY="bld-timer-settings";
+const DEF_SET = {hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, postDlg:true, showNet:true, showHist:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
+let SET = Object.assign({}, DEF_SET);
+let DB = {v:1, sessions:[], cur:null};
+function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(IDB_NAME,1); r.onupgradeneeded=()=>r.result.createObjectStore(IDB_STORE); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
+async function idbSet(k,v){ const db=await idb(); return new Promise((res,rej)=>{ const tx=db.transaction(IDB_STORE,"readwrite"); tx.objectStore(IDB_STORE).put(v,k); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
+async function idbGet(k){ const db=await idb(); return new Promise((res,rej)=>{ const tx=db.transaction(IDB_STORE,"readonly"); const r=tx.objectStore(IDB_STORE).get(k); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
+let saveT=null, storageWarned=false;
+function saveDB(now){
+  clearTimeout(saveT);
+  const go = () => idbSet("db", DB).catch(e=>{
+    try{ localStorage.setItem("bld-timer-db", JSON.stringify(DB)); }
+    catch(e2){ if(!storageWarned){ storageWarned=true; alert("Nie udało się zapisać danych w przeglądarce: "+e.message+". Zrób eksport kopii (Ustawienia → Dane)."); } }
+  });
+  if(now) return go();
+  saveT = setTimeout(go, 250);
+}
+function saveSet(){ try{ localStorage.setItem(SET_KEY, JSON.stringify(SET)); }catch(e){} }
+async function loadAll(){
+  try{ const s=JSON.parse(localStorage.getItem(SET_KEY)||"null"); if(s) SET=Object.assign({}, DEF_SET, s); }catch(e){}
+  let d=null; try{ d=await idbGet("db"); }catch(e){}
+  if(!d){ try{ d=JSON.parse(localStorage.getItem("bld-timer-db")||"null"); }catch(e){} }
+  if(d && Array.isArray(d.sessions)) DB=d;
+  if(!DB.sessions.length){ DB.sessions.push(newSession("3BLD", "333ni")); DB.sessions.push(newSession("MBLD", "333mbf")); DB.cur=DB.sessions[0].id; saveDB(); }
+  if(!cur()) DB.cur=DB.sessions[0].id;
+}
+function newSession(name, event){ return {id:uid(), name, event, created:Date.now(), opts: event==="333mbf" ? {n:10} : {}, solves:[]}; }
+const cur = () => DB.sessions.find(s=>s.id===DB.cur);
+
+/* ===================== wyniki ===================== */
+const val3 = s => s.p===-1 ? Infinity : s.t + (s.p===2000?2000:0);
+function mbldRes(s){
+  const n=s.n||(s.s||[]).length, ok=s.ok;
+  if(ok==null) return {n, ok:null, pts:null, dnf:s.p===-1, known:false};
+  const pts = ok-(n-ok), dnf = s.p===-1 || ok<2 || pts<0;
+  return {n, ok, pts, dnf, known:true};
+}
+function mbldStr(s){ const r=mbldRes(s); if(s.p===-1 && r.ok==null) return "DNF"; const base = `${r.ok==null?"?":r.ok}/${r.n} ${fmt(s.t,{noCs:true})}`; return r.dnf ? `DNF (${base})` : base; }
+// porównanie MBLD: więcej punktów lepiej, potem krótszy czas
+const mbldKey = s => { const r=mbldRes(s); if(r.dnf || !r.known) return Infinity; return (1000-r.pts)*1e9 + s.t; };
+function avgOf(vals, k){ // ao5/ao12: odcina ceil(5%) z każdej strony
+  if(vals.length<k) return null;
+  const a=[...vals].sort((x,y)=>x-y), tr=Math.max(1, Math.ceil(k*0.05));
+  const mid=a.slice(tr, k-tr); if(mid.some(v=>v===Infinity)) return Infinity;
+  return mid.reduce((x,y)=>x+y,0)/mid.length;
+}
+function meanOf(vals){ if(!vals.length) return null; if(vals.some(v=>v===Infinity)) return Infinity; return vals.reduce((x,y)=>x+y,0)/vals.length; }
+function rolling(vals, k, fn){ let best=null, last=null; for(let i=k;i<=vals.length;i++){ const v=fn(vals.slice(i-k,i), k); last=v; if(v!=null && (best==null || v<best)) best=v; } return {cur:last, best}; }
+
+/* ===================== cechy scrambla (z cache) ===================== */
+const fCache = new Map();
+function featOf(scr){
+  if(!scr) return null;
+  let f=fCache.get(scr);
+  if(!f){ f=BLD.analyze(scr); fCache.set(scr,f); if(fCache.size>20000) fCache.delete(fCache.keys().next().value); }
+  return f;
+}
+function uf(f){ // kopia cech w schemacie użytkownika
+  if(!f || !f.ok) return f;
+  const g = JSON.parse(JSON.stringify(f));
+  try{ translateF(g, INTERNAL_SCHEME, state.scheme); }catch(e){}
+  return g;
+}
+const pc = (p, cls) => `<code class="pc ${cls||""}">${esc(p)}</code>`;
+function memoHtml(f, opts){
+  if(!f) return "";
+  if(!f.ok) return `<div class="small warn">Nie da się przeanalizować scrambla: ${esc(f.error)}</div>`;
+  const g = uf(f), ce=g.edge_pairs_certain, cc=g.corner_pairs_certain;
+  const chips = (arr, cert) => arr.length ? arr.map((p,i)=>pc(p, i>=cert?"unsure":"")).join(" ") : `<span class="muted">—</span>`;
+  const tags=[]; if(g.parity) tags.push("parity"); if(g.ltct) tags.push(`LTCT ${g.ltct_code}`); if(g.edge_breaks||g.corner_breaks) tags.push(`cycle breaki ${g.edge_breaks}/${g.corner_breaks}`);
+  if(g.solved_edges||g.solved_corners) tags.push(`ułożone ${g.solved_edges}/${g.solved_corners}`);
+  return `<div class="memogrid">
+    <div><span class="lbl">Scramble</span><code class="nota">${esc(g.notation)}</code> <span class="muted small">${g.algorithms} alg</span> ${tags.map(t=>`<span class="tag">${esc(t)}</span>`).join(" ")}</div>
+    <div><span class="lbl">Krawędzie</span>${chips(g.edge_pairs, ce)}</div>
+    <div><span class="lbl">Rogi</span>${chips(g.corner_pairs, cc)}</div>
+    ${g.flip_edges.length||g.twist_corners.length?`<div><span class="lbl">Flipy / twisty</span>${g.flip_edges.map(x=>pc(x)).join(" ")} ${g.twist_corners.length?"· "+g.twist_corners.map(x=>pc(x)).join(" "):""}</div>`:""}
+    ${(opts&&opts.note)?`<div class="note" style="margin:0">Przerywana ramka = para po pierwszym cycle breaku (zależy od wyboru celu włamania).</div>`:""}
+  </div>`;
+}
+
+/* ===================== generator (worker) ===================== */
+const G = {worker:null, ready:false, jobs:new Map(), seq:0, mainThread:false};
+function workerSource(){ return ["src-cubejs","src-cubesolve","src-engine","src-worker"].map(id=>$(id).textContent).join("\n;\n"); }
+function genStatus(text, cls){ const el=$("genStatus2"); el.textContent="Generator: "+text; el.className="status "+(cls||""); }
+function startWorker(){
+  try{
+    const url = URL.createObjectURL(new Blob([workerSource()], {type:"text/javascript"}));
+    const w = new Worker(url);
+    w.onmessage = e => onWorkerMsg(e.data);
+    w.onerror = e => { e.preventDefault && e.preventDefault(); if(!G.ready) fallbackMain("worker nie wystartował"); };
+    G.worker = w; w.postMessage({type:"init"});
+    setTimeout(()=>{ if(!G.ready && !G.mainThread) fallbackMain("brak odpowiedzi workera"); }, 15000);
+  }catch(e){ fallbackMain(e.message); }
+}
+function fallbackMain(why){
+  if(G.mainThread) return; G.mainThread=true; try{ G.worker && G.worker.terminate(); }catch(e){} G.worker=null;
+  console.warn("Generator w wątku głównym:", why);
+  genStatus("ładowanie (wątek główny)…", "busy");
+  setTimeout(()=>{ GenCore.init(); onWorkerMsg({type:"ready"}); }, 50);
+}
+function onWorkerMsg(m){
+  if(m.type==="ready"){ G.ready=true; genStatus("gotowy", "ok"); for(const j of G.jobs.values()) sendJob(j); return; }
+  const job = G.jobs.get(m.id); if(!job) return;
+  if(m.type==="items"){ job.items.push(...m.items); job.onItems && job.onItems(m.items, job); }
+  else if(m.type==="progress"){ job.tries=m.tries; job.onProgress && job.onProgress(job); }
+  else if(m.type==="done"){ job.tries=m.tries; G.jobs.delete(m.id); job.onDone && job.onDone(job); }
+  else if(m.type==="error"){ G.jobs.delete(m.id); job.onError ? job.onError(m.error) : toast("Błąd generatora: "+m.error, 4000); }
+}
+function sendJob(job){
+  if(job.sent) return; job.sent=true;
+  const msg = {type:"gen", id:job.id, count:job.count, spec:job.spec, rot:job.rot, withInfo:job.withInfo, maxTries:job.maxTries};
+  if(G.worker){ G.worker.postMessage(msg); return; }
+  // wątek główny: małe porcje, żeby nie blokować interfejsu
+  const st = {id:job.id, count:job.count, spec:job.spec, rot:job.rot, withInfo:job.withInfo, tries:0, found:0, maxTries:job.maxTries||200000};
+  const step = () => {
+    if(!G.jobs.has(job.id)) return;
+    const t0=performance.now();
+    try{
+      while(performance.now()-t0<30 && st.found<st.count && st.tries<st.maxTries){
+        const it=GenCore.search(st, 50); if(it.length){ st.found+=it.length; onWorkerMsg({type:"items", id:job.id, items:it}); } }
+    }catch(e){ onWorkerMsg({type:"error", id:job.id, error:e.message}); return; }
+    onWorkerMsg({type:"progress", id:job.id, tries:st.tries});
+    if(st.found>=st.count || st.tries>=st.maxTries) onWorkerMsg({type:"done", id:job.id, tries:st.tries}); else setTimeout(step, 0);
+  };
+  setTimeout(step, 0);
+}
+function genJob(opts){
+  const job = Object.assign({id:++G.seq, items:[], tries:0, count:1, spec:null, rot:SET.rot, withInfo:false, maxTries:200000}, opts);
+  G.jobs.set(job.id, job);
+  if(G.ready) sendJob(job);
+  return job;
+}
+function cancelJob(job){ if(!job) return; G.jobs.delete(job.id); if(G.worker) G.worker.postMessage({type:"cancel", id:job.id}); }
+
+/* ===================== scramble w timerze ===================== */
+const TS = {scr:null, hist:[], pool:[], poolSig:null, job:null, train:null, mset:null, mjob:null};
+const specSig = () => JSON.stringify([SET.filterOn ? SET.filterSpec : null, SET.rot]);
+const filterActive = () => SET.filterOn && SET.filterSpec && BLD.specActive(SET.filterSpec);
+function refill(){
+  if(TS.poolSig!==specSig()){ TS.pool=[]; cancelJob(TS.job); TS.job=null; TS.poolSig=specSig(); }
+  const want = filterActive() ? 2 : 3;
+  if(TS.job || TS.pool.length>=want) return;
+  TS.job = genJob({count: want-TS.pool.length, spec: filterActive()?SET.filterSpec:null, rot:SET.rot,
+    onItems: items => { for(const it of items) TS.pool.push(it.scramble); if(!TS.scr && !isM(cur())) nextScramble(); },
+    onProgress: job => { if(!TS.scr && filterActive() && !isM(cur())) renderScramble(`Szukam scrambla pasującego do filtra… sprawdzono ${job.tries.toLocaleString("pl-PL")} stanów`); },
+    onDone: job => { TS.job=null; if(job.items.length===0 && filterActive()){ toast("Filtr: nic nie znaleziono w limicie prób — zmień filtry.", 4000); if(!TS.scr) renderScramble("Brak scrambli spełniających filtr (limit prób). Zmień filtr w zakładce Scrambler albo go wyłącz."); } else refill(); },
+    onError: e => { TS.job=null; toast("Błąd generatora: "+e, 4000); }});
+}
+function nextScramble(){
+  if(isM(cur())) return;
+  if(TS.scr) { TS.hist.push(TS.scr); if(TS.hist.length>50) TS.hist.shift(); }
+  if(TS.train && TS.train.i < TS.train.list.length){ TS.scr = {s:TS.train.list[TS.train.i++], src:"train"}; }
+  else {
+    if(TS.train){ toast("Koniec listy treningowej — wracam do zwykłych scrambli."); TS.train=null; }
+    const s = TS.pool.shift();
+    TS.scr = s ? {s, src: filterActive()?"filter":"gen"} : null;
+    if(!TS.scr && !G.ready && !TS.pool.length){ /* czekamy na generator */ }
+  }
+  refill(); renderScramble();
+}
+function prevScramble(){ if(!TS.hist.length) return; if(TS.scr && TS.scr.src!=="train") TS.pool.unshift(TS.scr.s); else if(TS.train && TS.scr) TS.train.i--; TS.scr=TS.hist.pop(); renderScramble(); }
+function renderScramble(msg){
+  const sess=cur(), el=$("scrText"), badge=$("scrBadge");
+  $("evBadge").textContent = EV[sess.event]; $("evBadge").className = "evbadge"+(isM(sess)?" mbf":"");
+  $("mbldBar").classList.toggle("hidden", !isM(sess));
+  ["scrPrev","scrNext","scrEdit","scrCopy"].forEach(id=>$(id).classList.toggle("hidden", isM(sess)));
+  let b="";
+  if(TS.train && !isM(sess)) b += `<span class="fbadge train">Trening: ${TS.train.i}/${TS.train.list.length} · ${esc(TS.train.name)} <button class="linkbtn" id="trainStop" style="margin-left:4px">zakończ</button></span> `;
+  if(filterActive()) b += `<span class="fbadge" title="Zmienisz w zakładce Scrambler">Filtr scrambli aktywny <button class="linkbtn" id="filterOff" style="margin-left:4px">wyłącz</button></span>`;
+  badge.innerHTML=b;
+  const ts=$("trainStop"); if(ts) ts.onclick=()=>{ TS.train=null; TS.scr=null; nextScramble(); };
+  const fo=$("filterOff"); if(fo) fo.onclick=()=>{ SET.filterOn=false; saveSet(); TS.scr=null; refill(); nextScramble(); renderScrUseNote(); };
+  if(isM(sess)){
+    const n = sess.opts.n||10, ms=TS.mset;
+    $("mbldN").value = n;
+    const lim = Math.min(60, 10*n);
+    $("mbldLimit").textContent = `limit czasu: ${lim} min`;
+    if(!ms || ms.n!==n || ms.sess!==sess.id) { newMbldSet(); return; }
+    const ready = ms.list.length;
+    el.className="scrtext muted";
+    el.innerHTML = ready<n ? `Generowanie zestawu: ${ready}/${n} scrambli…` : `Zestaw ${n} scrambli gotowy — <a href="#" id="mbldShowLink">pokaż</a> lub wydrukuj, rozmieszaj kostki i startuj spacją.`;
+    const l=$("mbldShowLink"); if(l) l.onclick=e=>{ e.preventDefault(); showMbldList(); };
+    return;
+  }
+  if(msg){ el.className="scrtext muted"; el.textContent=msg; return; }
+  if(!TS.scr){ el.className="scrtext muted"; el.textContent = G.ready ? (filterActive()?"Szukam scrambla pasującego do filtra…":"Generowanie…") : "Ładowanie generatora (pierwsze uruchomienie kilka sekund)…"; return; }
+  el.className="scrtext one"; el.textContent=TS.scr.s; fitLine(el); renderNet(TS.scr.s);
+}
+/* ---- siatka scrambla (cubejs: śledzi centra, obsługuje ruchy szerokie) ---- */
+const NET_COL={U:"#ffffff",R:"#e8262c",F:"#2bb24c",D:"#ffd500",L:"#ff8a1f",B:"#1f6fe0"};
+function netSvg(scr, cell){
+  let fl; try{ const alg=String(scr).trim().split(/\s+/).map(m=>m.replace(/^([URFDLB])w/, (x,f)=>f.toLowerCase())).join(" "); fl=new Cube().move(alg).asString(); }catch(e){ return ""; }
+  const c=cell||11, g=2, F={U:[1,0],L:[0,1],F:[1,1],R:[2,1],B:[3,1],D:[1,2]}, order="URFDLB";
+  let s=`<svg viewBox="0 0 ${12*c+3*g+2} ${9*c+2*g+2}" width="${12*c+3*g+2}" height="${9*c+2*g+2}" class="netsvg">`;
+  for(let f=0;f<6;f++){ const [fx,fy]=F[order[f]]; for(let i=0;i<9;i++){ const x=1+fx*(3*c+g)+(i%3)*c, y=1+fy*(3*c+g)+Math.floor(i/3)*c;
+    s+=`<rect x="${x}" y="${y}" width="${c-1}" height="${c-1}" rx="1.5" fill="${NET_COL[fl[9*f+i]]}" stroke="rgba(0,0,0,.55)" stroke-width=".6"/>`; } }
+  return s+"</svg>";
+}
+function applyWidgets(){ const m=isM(cur()); $("wNet").classList.toggle("hidden", !SET.showNet || m); $("wHist").classList.toggle("hidden", !SET.showHist || m); }
+function renderNet(scr){ const el=$("tNet"); if(!el) return; el.innerHTML = scr && !isM(cur()) ? netSvg(scr, 11) : `<div class="muted small">—</div>`; }
+/* ---- rozkład sukcesów: koszyki co 1 s (ucięcie setnych) ---- */
+function renderHist(ok, last){
+  const el=$("tHist"); if(!el) return;
+  if(!ok || !ok.length){ el.innerHTML=`<div class="muted small">Brak udanych prób.</div>`; return; }
+  const cnt=new Map(); for(const v of ok){ const k=Math.floor(v/1000); cnt.set(k,(cnt.get(k)||0)+1); }
+  const lo=Math.min(...cnt.keys()), hi=Math.max(...cnt.keys()), mx=Math.max(...cnt.values());
+  const lastK = last!=null && last!==Infinity ? Math.floor(last/1000) : null;
+  const fmtK=k=> k>=60 ? `${Math.floor(k/60)}:${String(k%60).padStart(2,"0")}` : String(k);
+  const nb=hi-lo+1, step = nb<=12?1 : nb<=24?2 : nb<=48?5 : 10, narrow = 280/nb < 16, H=132;
+  let cols=""; for(let k=lo;k<=hi;k++){ const n=cnt.get(k)||0, h=n?Math.max(4,100*n/mx):0;
+    const need = narrow ? String(n).length*7+4 : 13, out = h*H/100 < need;
+    cols+=`<div class="hcol ${k===lastK?"last":""}" title="${fmtK(k)}–${fmtK(k)}.99 s: ${n}">
+      <div class="hbar" style="height:${h}%">${n?`<span class="hn ${out?"out":""}">${n}</span>`:""}</div>
+      <div class="hk">${(k-lo)%step===0?fmtK(k):""}</div></div>`; }
+  el.innerHTML=`<div class="hcols ${narrow?"narrow":""}">${cols}</div>`;
+  $("tHistH").textContent=`Rozkład sukcesów (${ok.length})`;
+}
+function fitLine(el){ // scramble zawsze w jednej linii: zmniejszaj czcionkę, aż się zmieści
+  if(!el || !el.isConnected) return;
+  el.style.fontSize=""; if(!el.clientWidth) return;
+  let fs=parseFloat(getComputedStyle(el).fontSize);
+  while(el.scrollWidth>el.clientWidth+1 && fs>8){ fs-=0.5; el.style.fontSize=fs+"px"; }
+}
+window.addEventListener("resize", ()=>{ const el=$("scrText"); if(el.classList.contains("one")) fitLine(el); document.querySelectorAll("dialog[open] .one").forEach(fitLine); });
+function newMbldSet(){
+  const sess=cur(); if(!isM(sess)) return;
+  cancelJob(TS.mjob);
+  const n=sess.opts.n||10;
+  TS.mset = {sess:sess.id, n, list:[]};
+  TS.mjob = genJob({count:n, spec: filterActive()?SET.filterSpec:null, rot:SET.rot,
+    onItems: items => { if(!TS.mset || TS.mset.sess!==sess.id) return; for(const it of items) if(TS.mset.list.length<n) TS.mset.list.push(it.scramble); renderScramble(); },
+    onDone: () => { TS.mjob=null; renderScramble(); }});
+  renderScramble();
+}
+function scrListHtml(list, fails, withMemo){
+  const fs = new Set(fails||[]);
+  return `<ol class="scrlist">${list.map((s,i)=>{ let meta="";
+    if(withMemo){ const f=uf(featOf(s)); if(f&&f.ok) meta=`<div class="meta"><code class="nota">${esc(f.notation)}</code> ${f.algorithms} alg${f.parity?" · parity":""} · ${esc(f.edge_pairs.join(" "))} | ${esc(f.corner_pairs.join(" "))}</div>`; }
+    return `<li class="${fs.has(i)?"fail":""}">${esc(s)}${fs.has(i)?` <span class="pill bad">nieułożona</span>`:""}${meta}</li>`; }).join("")}</ol>`;
+}
+function showMbldList(){
+  const ms=TS.mset; if(!ms) return;
+  const d=$("dlgList");
+  d.innerHTML = `<div class="dlghead"><div><div class="small muted">MBLD — bieżący zestaw</div><h3>${ms.list.length}/${ms.n} scrambli</h3></div><button data-x>✕</button></div>
+    ${scrListHtml(ms.list)}
+    <div class="dlgfoot"><button data-copy>Kopiuj</button><button data-txt>Pobierz .txt</button><button data-print class="primary">Drukuj</button></div>`;
+  d.querySelector("[data-x]").onclick=()=>closeDlg(d);
+  d.querySelector("[data-copy]").onclick=async()=>{ await copyText(ms.list.map((s,i)=>`${i+1}. ${s}`).join("\n")); toast("Skopiowano"); };
+  d.querySelector("[data-txt]").onclick=()=>download(`mbld_${ms.n}_${stamp()}.txt`, ms.list.map((s,i)=>`${i+1}. ${s}`).join("\n")+"\n");
+  d.querySelector("[data-print]").onclick=()=>printList(ms.list);
+  openDlg(d);
+}
+function printList(list, title){
+  const fr=document.createElement("iframe"); fr.style.cssText="position:fixed;right:0;bottom:0;width:0;height:0;border:0"; document.body.appendChild(fr);
+  const doc=fr.contentWindow.document;
+  doc.open(); doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>MBLD</title><style>body{font:13px/1.6 ui-monospace,Menlo,Consolas,monospace;margin:18mm}h1{font:600 15px system-ui,sans-serif}li{margin:0 0 8px;page-break-inside:avoid}</style></head><body><h1>${esc(title||`MBLD — ${list.length} kostek — ${fmtDate(Date.now()).slice(0,16)}`)}</h1><ol>${list.map(s=>`<li>${esc(s)}</li>`).join("")}</ol></body></html>`); doc.close();
+  setTimeout(()=>{ fr.contentWindow.focus(); fr.contentWindow.print(); setTimeout(()=>fr.remove(), 2000); }, 100);
+}
+
+/* ===================== timer ===================== */
+const TM = {st:"idle", t0:0, memo:null, holdT:null, raf:null, lastSolveId:null};
+const timerEl = () => $("timer");
+function setTimerState(st){ TM.st=st; const el=timerEl(); el.className="timer "+(st==="holding"?"holding":st==="ready"?"ready":st==="running"?"running":"");
+  document.body.classList.toggle("solving", st==="running" || st==="ready");
+  document.body.classList.toggle("keepui", !SET.hideUi); }
+function blocked(e){
+  const t=e.target; if(t && (t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT"||t.isContentEditable)) return true;
+  if(document.querySelector("dialog[open]")) return true;
+  if(VIEW!=="timer") return true;
+  return false;
+}
+function press(){
+  if(TM.st==="running"){ hitDuringRun(); return; }
+  if(TM.st!=="idle") return;
+  setTimerState("holding");
+  const h = Math.max(0, +SET.hold||0)*1000;
+  timerEl().textContent = fmtRun(0);
+  $("timerSub").textContent="";
+  TM.holdT = setTimeout(()=>{ if(TM.st==="holding") setTimerState("ready"); }, h);
+}
+function release(){
+  if(TM.st==="holding"){ clearTimeout(TM.holdT); setTimerState("idle"); renderTimerIdle(); }
+  else if(TM.st==="ready"){ startRun(); }
+  else if(TM.st==="stopped"){ setTimerState("idle"); }
+}
+function startRun(){
+  TM.t0=performance.now(); TM.memo=null; setTimerState("running");
+  $("timerHint").textContent = SET.split ? "spacja = koniec memo" : "dowolny klawisz = stop";
+  const tick = () => { if(TM.st!=="running") return; const ms=performance.now()-TM.t0; timerEl().textContent = fmtRun(ms); if(isM(cur())) mbldLimitHint(ms); TM.raf=requestAnimationFrame(tick); };
+  TM.raf=requestAnimationFrame(tick);
+}
+function fmtRun(ms){
+  const u=SET.update;
+  if(TM.st==="running"){ if(u==="none") return "układanie"; if(u==="sec") return fmt(ms,{noCs:true}); if(u==="tenth"){ const s=fmt(ms); return s.slice(0,-1); } }
+  return fmt(ms);
+}
+function mbldLimitHint(ms){ const n=cur().opts.n||10, lim=Math.min(60,10*n)*60000; if(ms>lim) $("timerHint").innerHTML=`<span class="warn">przekroczony limit ${lim/60000} min</span>`; }
+function hitDuringRun(){
+  const now=performance.now()-TM.t0;
+  if(SET.split && TM.memo==null){ TM.memo=now; $("timerSub").textContent = "memo "+fmt(now); $("timerHint").textContent="dowolny klawisz = stop"; return; }
+  stopRun(now);
+}
+function stopRun(ms){
+  cancelAnimationFrame(TM.raf); setTimerState("stopped");
+  const total=Math.round(ms), memo = TM.memo!=null ? Math.round(TM.memo) : null;
+  timerEl().textContent = fmt(total);
+  $("timerSub").textContent = memo!=null ? `memo ${fmt(memo)} · wykonanie ${fmt(total-memo)}` : "";
+  $("timerHint").textContent = "";
+  const sess=cur();
+  if(isM(sess)) openMbldResult({t:total, m:memo});
+  else { const sv={id:uid(), t:total, m:memo, p:0, d:Date.now(), s: TS.scr ? TS.scr.s : "", c:""}; addSolve3(sv); if(SET.postDlg) setTimeout(()=>postSolve(sess, sv), 0); }
+}
+function cancelRun(){ cancelAnimationFrame(TM.raf); setTimerState("idle"); timerEl().textContent="—"; $("timerSub").textContent="przerwano (bez zapisu)"; $("timerHint").textContent=""; }
+function renderTimerIdle(){
+  const sess=cur(), last=sess.solves[sess.solves.length-1];
+  if(TM.st!=="idle") return;
+  if(last && TM.lastSolveId===last.id){ timerEl().textContent = isM(sess) ? fmt(last.t) : fmt(val3(last)===Infinity ? last.t : val3(last)); }
+  else { timerEl().textContent = fmt(0); $("timerSub").textContent = ""; }
+  $("timerHint").innerHTML = "przytrzymaj <kbd>spację</kbd> (albo dotknij tutaj), puść = start";
+}
+function addSolve3(sv){
+  const sess=cur(); sess.solves.push(sv); TM.lastSolveId=sv.id; saveDB(); anaMark();
+  nextScramble(); renderSide(); renderLast();
+}
+function setPen(sv, p){ sv.p=p; saveDB(); anaMark(); renderSide(); renderLast(); if(TM.st==="idle"||TM.st==="stopped") timerEl().textContent = fmt(val3(sv)===Infinity?sv.t:val3(sv)); }
+function delSolve(sess, sv, ask){
+  if(ask && !confirm("Usunąć to ułożenie?")) return false;
+  const i=sess.solves.indexOf(sv); if(i<0) return false; sess.solves.splice(i,1); saveDB(); anaMark(); renderSide(); renderLast(); return true;
+}
+/* ===================== memo podane po próbie (głęboka analiza) ===================== */
+function parsePairs(str, keepLtct){
+  const out=[]; for(const tok of String(str||"").replace(/[^A-Za-z\s]/g," ").split(/\s+/).filter(Boolean)){ for(let i=0;i<tok.length;i+=2) out.push(tok.slice(i,i+2)); }
+  return out.map((p,i)=> keepLtct && i===out.length-1 ? p : p.toUpperCase());
+}
+const isLtct = p => /[a-z]/.test(p||"");
+const firstDiff = (a,b) => { const n=Math.max(a.length,b.length); for(let i=0;i<n;i++) if(a[i]!==b[i]) return i; return -1; };
+/* ---- powód DNF ---- */
+const DNF_R=[["forg","Zapomniana"],["alg","Alg"],["audio","Audio"],["other","Inne"]];
+const dnfLabel=sv=>{ const r=DNF_R.find(x=>x[0]===sv.dr); return r ? (sv.dr==="other"&&sv.drt ? sv.drt : r[1]) : ""; };
+function dnfReasonHtml(sv, hint){
+  return `<div class="dnfr ${sv.dr?"":"todo"}"><span class="small">${sv.dr?"Powód DNF:":"Co poszło nie tak? Wybierz powód DNF:"}</span>
+    <span class="seg">${DNF_R.map(([k,l],i)=>`<button data-dr="${k}" class="${sv.dr===k?"on":""}"${hint?` title="Alt+${i+1}"`:""}>${l}</button>`).join("")}</span>
+    ${sv.dr==="other"?`<input type="text" id="drTxt" placeholder="opisz (opcjonalnie)" value="${esc(sv.drt||"")}" style="flex:1;min-width:120px">`:""}</div>`;
+}
+function dnfReasonBind(box, sv, onChange){
+  if(box._dr){ box.removeEventListener("click", box._dr[0]); box.removeEventListener("change", box._dr[1]); }
+  const onClick = e=>{ const b=e.target.closest("button[data-dr]"); if(!b) return;
+    sv.dr = sv.dr===b.dataset.dr ? undefined : b.dataset.dr; if(!sv.dr) delete sv.dr; if(sv.dr!=="other") delete sv.drt;
+    saveDB(); anaMark(); const w=b.closest(".dnfr"); const tmp=document.createElement("div"); tmp.innerHTML=dnfReasonHtml(sv, true); w.replaceWith(tmp.firstElementChild); onChange && onChange();
+    if(sv.dr==="other"){ const t=box.querySelector("#drTxt"); if(t) t.focus(); } };
+  const onCh = e=>{ if(e.target.id==="drTxt"){ sv.drt=e.target.value.trim(); if(!sv.drt) delete sv.drt; saveDB(); onChange && onChange(); } };
+  box.addEventListener("click", onClick); box.addEventListener("change", onCh); box._dr=[onClick, onCh];
+}
+function memoCompare(sv){
+  if(!sv.um || (sv.um.e==null && sv.um.c==null)) return null;
+  const g=uf(featOf(sv.s)); if(!g || !g.ok) return null;
+  const e=sv.um.e==null?null:parsePairs(sv.um.e), c=sv.um.c==null?null:parsePairs(sv.um.c, true);
+  const lt = c && c.length && isLtct(c[c.length-1]) ? c[c.length-1] : null;
+  const cCmp = c ? c.map(p=>p.replace(/[a-z]/g,"")).filter(Boolean) : null;
+  return {e, c, lt, pe:g.edge_pairs, pc:g.corner_pairs, de:e?firstDiff(e,g.edge_pairs):null, dc:cCmp?firstDiff(cCmp,g.corner_pairs):null, ce:g.edge_pairs_certain, cc:g.corner_pairs_certain, g};
+}
+function userMemoHtml(sv, title){
+  const m=memoCompare(sv); if(!m) return "";
+  const chips=(arr,d)=>arr.length?arr.map((p,i)=>pc(p, d>=0&&i>=d?"diff":"")).join(" "):`<span class="muted">—</span>`;
+  const note=(d,cert)=> d<0 ? `<span class="pill good">zgodne z analizerem</span>` : `<span class="pill bad">inaczej od pary ${d+1}</span>${d>=cert?` <span class="muted small">(po pierwszym włamaniu — inny wybór celu)</span>`:` <span class="muted small">(przed włamaniem — możliwa pomyłka w memo)</span>`}`;
+  const row=(lbl,arr,d,cert)=> `<div><span class="lbl">${lbl}</span>${arr==null?`<span class="muted small">pominięte</span>`:chips(arr,d)+" "+note(d,cert)}</div>`;
+  return `<div class="mdiff">${title===false?"":`<div class="small muted" style="margin-top:6px">Twoje memo (podane po próbie):</div>`}
+    ${row("Krawędzie",m.e,m.de,m.ce)}${row("Rogi",m.c,m.dc,m.cc)}${m.lt?`<div><span class="lbl"></span><span class="pill">LTCT: ${esc(m.lt)}</span></div>`:""}</div>`;
+}
+/* ---- pola memo: duże okienko = rząd małych pól na pary ---- */
+function pairBoxHtml(id, pairs, skip, ltct){
+  const cells=[...pairs, ""].map((p,i)=>`<input class="pcell${ltct&&i===pairs.length-1&&/[a-z]/.test(p)?" lt":""}" maxlength="2" placeholder="·" value="${esc(p)}" autocomplete="off" spellcheck="false">`).join("");
+  return `<div class="pbox ${skip?"skip":""} ${ltct?"ltbox":""}" id="${id}"${ltct?' data-ltct="1"':""}><div class="pcells">${cells}</div></div>`;
+}
+function pairBoxRead(box){
+  const v=[...box.querySelectorAll(".pcell")].map(i=>i.value.replace(/[^A-Za-z]/g,"")).filter(Boolean);
+  return v.map((p,i)=> box.dataset.ltct && i===v.length-1 ? p : p.toUpperCase());
+}
+function ltctNormalize(box){ // tylko ostatni wypełniony kafelek rogów może mieć małą literę (LTCT)
+  if(!box.dataset.ltct) return; const c=[...box.querySelectorAll(".pcell")], f=c.filter(x=>x.value); const last=f[f.length-1];
+  for(const x of f) if(x!==last && x.value!==x.value.toUpperCase()) x.value=x.value.toUpperCase();
+  for(const x of c) x.classList.toggle("lt", x===last && /[a-z]/.test(x.value));
+}
+function pairBoxBind(box, onChange){
+  const cellsOf=()=>[...box.querySelectorAll(".pcell")];
+  const ensureTail=()=>{ const c=cellsOf(); if(c[c.length-1].value){ const n=document.createElement("input"); n.className="pcell"; n.maxLength=2; n.placeholder="·"; n.autocomplete="off"; n.spellcheck=false; box.querySelector(".pcells").appendChild(n); } };
+  const fill=(start, letters)=>{ let c=cellsOf(), i=c.indexOf(start); for(let k=0;k<letters.length;k+=2){ while(i>=c.length){ ensureTail(); c=cellsOf(); } c[i].value=letters.slice(k,k+2); i++; ensureTail(); c=cellsOf(); } const nx=c[Math.min(i,c.length-1)]; nx.focus(); };
+  box.addEventListener("input", e=>{ const t=e.target; if(!t.classList.contains("pcell")) return;
+    const lt=!!box.dataset.ltct, v=lt ? t.value.replace(/[^A-Za-z]/g,"") : t.value.toUpperCase().replace(/[^A-Z]/g,"");
+    if(v.length>2){ t.value=""; fill(t, v); }
+    else { t.value=v; ensureTail(); if(v.length===2){ const c=cellsOf(), nx=c[c.indexOf(t)+1]; if(nx){ nx.focus(); nx.select(); } } }
+    ltctNormalize(box); onChange(); });
+  box.addEventListener("paste", e=>{ const t=e.target; if(!t.classList.contains("pcell")) return; e.preventDefault();
+    fill(t, (e.clipboardData.getData("text")||"").toUpperCase().replace(/[^A-Z]/g,"")); ltctNormalize(box); onChange(); });
+  box.addEventListener("keydown", e=>{ const t=e.target; if(!t.classList.contains("pcell")) return; const c=cellsOf(), i=c.indexOf(t);
+    if(e.key==="Backspace" && !t.value && i>0){ e.preventDefault(); c[i-1].focus(); c[i-1].value=c[i-1].value.slice(0,-1); onChange(); }
+    else if((e.key===" "||e.key==="ArrowRight"&&t.selectionStart===t.value.length) && c[i+1]){ e.preventDefault(); c[i+1].focus(); c[i+1].select(); }
+    else if(e.key===" "){ e.preventDefault(); }
+    else if(e.key==="ArrowLeft" && t.selectionStart===0 && i>0){ e.preventDefault(); c[i-1].focus(); } });
+  box.addEventListener("click", e=>{ if(e.target===box || e.target.classList.contains("pcells")){ const c=cellsOf(); const last=c.filter(x=>x.value).pop()||c[0]; const k=c.indexOf(last); (c[k+1]||last).focus(); } });
+}
+/* ---- porównanie z predykcją modeli Analizera ---- */
+function predictOf(sv){
+  let r=null; try{ if(anaDataDirty) anaSync(); r=window.anaPredictFor ? anaPredictFor(sv.s, cur().id+":"+sv.id) : null; }catch(e){ console.log("predykcja:", e); }
+  return r;
+}
+function predictHtml(sv, r){
+  const head=`<div class="sechead" style="margin-top:12px">Próba vs model (Analizer)</div>`;
+  if(!r) return head+`<p class="muted small">Model niedostępny dla tego scrambla.</p>`;
+  if(!r.p) return head+`<p class="muted small">Za mało ułożeń w danych treningowych Analizera (${r.n}, potrzeba co najmniej 30). Model zacznie działać, gdy uzbierasz więcej prób 3BLD.</p>`;
+  const p=r.p, dnf=sv.p===-1, act={time: dnf?null:(sv.t+(sv.p===2000?2000:0))/1000, memo: sv.m!=null?sv.m/1000:null, exec: (sv.m!=null)?(sv.t-sv.m)/1000:null};
+  const f2=v=>v==null?"–":fmtNum(v,2), dl=(a,b)=>{ if(a==null||b==null) return `<td class="num muted">–</td>`; const d=a-b; return `<td class="num ${d<=0?"good":"bad"}">${d>0?"+":""}${fmtNum(d,2)}</td>`; };
+  const rows=[["Czas","time"],["Memo","memo"],["Wykonanie","exec"]].map(([l,k])=>`<tr><th>${l}</th><td class="num">${dnf&&k==="time"?"DNF":f2(act[k])}</td><td class="num">${f2(p[k])}</td>${dl(act[k],p[k])}</tr>`).join("");
+  const acc=p.acc==null?"–":Math.round(100*p.acc)+"%";
+  return head+`<table class="sttab cmp"><thead><tr><th></th><th>próba</th><th>model</th><th>różnica</th></tr></thead><tbody>${rows}
+    <tr><th>Szansa na sukces</th><td class="num">${dnf?"DNF":"OK"}</td><td class="num">${acc}</td><td class="num muted">${dnf&&p.acc!=null&&p.acc>0.7?"pech?":""}</td></tr></tbody></table>
+    <p class="note">Model regresji z Analizera (cechy: ${esc(r.feats.join(", "))}), uczony na ${r.n} ułożeniach z danych treningowych — bez tej próby.
+    Wkrótce tutaj: porównanie pary po parze, segment drzewa, w którym wypada scramble, i percentyl tej próby wśród podobnych scrambli.</p>`;
+}
+const fmtNum=(v,d)=>(+v).toFixed(d);
+/* ---- okno po próbie ---- */
+function postSolve(sess, sv, after, forceMemo){
+  const d=$("dlgPost"), g=sv.s?uf(featOf(sv.s)):null, hasG=!!(g&&g.ok), withMemo=hasG && (SET.askMemo || forceMemo);
+  const pre = sv.um || (hasG ? {e:g.edge_pairs.join(" "), c:g.corner_pairs.join(" ")} : {e:"",c:""});
+  const skipE = sv.um ? sv.um.e==null : !!SET.umSkipE, skipC = sv.um ? sv.um.c==null : !!SET.umSkipC;
+  const head=()=>{ const v=val3(sv); return `<div class="pbig ${v===Infinity?"dnf":""}">${v===Infinity?`DNF <span class="muted">(${fmt(sv.t)})</span>`:fmt(v)+(sv.p===2000?"+":"")}</div>
+      <div class="psplit">${sv.m!=null?`memo <b>${fmt(sv.m)}</b> · wykonanie <b>${fmt(sv.t-sv.m)}</b>`:`<span class="muted">bez podziału memo / wykonanie</span>`}</div>`; };
+  d.innerHTML = `<div class="dlghead"><div class="small muted">Próba ${sess.solves.indexOf(sv)+1} · ${esc(sess.name)}</div><button data-x title="Zamknij (Esc)">✕</button></div>
+    <div class="phead"><div id="pTime"></div><span class="spacer"></span>
+      <div class="seg" id="pPen"><button data-p="0" title="Ctrl+1">OK</button><button data-p="2000" title="Ctrl+2">+2</button><button data-p="-1" title="Ctrl+3">DNF</button></div>
+      <button data-del class="danger" title="Usuń tę próbę">Usuń próbę</button></div>
+    <div id="pDnf"></div>
+    <div class="pscr one">${sv.s?esc(sv.s):`<span class="muted">brak scrambla</span>`}</div>
+    ${hasG?`<div class="small muted" style="margin-top:4px"><code class="nota">${esc(g.notation)}</code> ${g.algorithms} alg${g.parity?" · parity":""}${g.flip_edges.length?" · flipy "+esc(g.flip_edges.join(" ")):""}${g.twist_corners&&g.twist_corners.length?" · twisty "+esc(g.twist_corners.join(" ")):""}</div>`:""}
+    ${withMemo?`<div class="sechead" style="margin-top:12px">Twoje memo <span class="muted small" style="text-transform:none;letter-spacing:0">— wpisane jest memo z Analizera; popraw pary, które zapamiętałeś inaczej</span></div>
+      <div class="prow"><span class="lbl">Krawędzie</span>${pairBoxHtml("pE", parsePairs(pre.e), skipE)}<label class="tog small"><input type="checkbox" id="pSkipE" ${skipE?"checked":""}><span>pomiń</span></label></div>
+      <div class="prow"><span class="lbl" title="Mała litera w ostatnim kafelku = LTCT (np. Gb)">Rogi${g.ltct_code?`<br><span class="ltchint">LTCT? ${esc(g.ltct_code)}</span>`:""}</span>${pairBoxHtml("pC", parsePairs(pre.c, true), skipC, true)}<label class="tog small"><input type="checkbox" id="pSkipC" ${skipC?"checked":""}><span>pomiń</span></label></div>
+      <div id="pPrev"></div>`:""}
+    <div id="pPred"><div class="sechead" style="margin-top:12px">Próba vs model (Analizer)</div><p class="muted small">liczenie…</p></div>
+    <div class="dlgfoot"><span class="small muted"><kbd>Enter</kbd> zapisz i dalej · <kbd>Esc</kbd> zamknij · <kbd>Ctrl</kbd>+<kbd>2</kbd>/<kbd>3</kbd> +2/DNF</span><span class="spacer"></span>
+      ${withMemo?`<button data-same>Tak jak analizer</button>`:""}<button data-ok class="primary">OK (Enter)</button></div>`;
+  const q=s=>d.querySelector(s);
+  const drawHead=()=>{ q("#pTime").innerHTML=head(); d.querySelectorAll("#pPen button").forEach(b=>b.classList.toggle("on", +b.dataset.p===sv.p)); q("#pDnf").innerHTML = sv.p===-1 ? dnfReasonHtml(sv, true) : ""; };
+  const curUm=()=>({e: q("#pSkipE").checked?null:pairBoxRead(q("#pE")).join(" "), c: q("#pSkipC").checked?null:pairBoxRead(q("#pC")).join(" ")});
+  const prev=()=>{ if(!withMemo) return; q("#pE").classList.toggle("skip", q("#pSkipE").checked); q("#pC").classList.toggle("skip", q("#pSkipC").checked);
+    q("#pPrev").innerHTML=userMemoHtml({s:sv.s, um:curUm()}, false); };
+  let pred; const drawPred=()=>{ if(pred!==undefined && !closed) q("#pPred").innerHTML=predictHtml(sv, pred); };
+  const pen=p=>{ setPen(sv, p); drawHead(); drawPred(); };
+  let closed=false;
+  const finish=(mode)=>{ if(closed) return; closed=true;
+    const dt=q("#drTxt"); if(dt && sv.dr==="other"){ sv.drt=dt.value.trim(); if(!sv.drt) delete sv.drt; saveDB(); renderList(); }
+    if(withMemo && (mode==="ok"||mode==="same")){
+      const um = mode==="same" ? {e:g.edge_pairs.join(" "), c:g.corner_pairs.join(" ")} : curUm();
+      SET.umSkipE = um.e==null; SET.umSkipC = um.c==null; saveSet();
+      sv.um = (um.e==null && um.c==null) ? null : um; if(!sv.um) delete sv.um; saveDB(); anaMark(); }
+    closeDlg(d); if(document.activeElement) document.activeElement.blur(); renderLast(); after && after(); };
+  drawHead(); dnfReasonBind(q("#pDnf"), sv, ()=>renderList());
+  q("#pPen").onclick=e=>{ const b=e.target.closest("button[data-p]"); if(b) pen(+b.dataset.p); };
+  q("[data-del]").onclick=()=>{ if(!confirm("Usunąć tę próbę?")) return; closed=true; closeDlg(d); delSolve(sess, sv, false);
+    if(TM.st==="idle"||TM.st==="stopped"){ timerEl().textContent=fmt(0); $("timerSub").textContent="próba usunięta"; } after && after(); };
+  q("[data-x]").onclick=()=>finish("x");
+  q("[data-ok]").onclick=()=>finish("ok");
+  if(withMemo){ q("[data-same]").onclick=()=>finish("same"); pairBoxBind(q("#pE"), prev); pairBoxBind(q("#pC"), prev);
+    q("#pSkipE").onchange=prev; q("#pSkipC").onchange=prev; prev(); }
+  d.onkeydown=e=>{
+    if(e.key==="Enter"){ e.preventDefault(); finish("ok"); return; }
+    if(e.altKey && sv.p===-1 && ["1","2","3","4"].includes(e.key)){ e.preventDefault(); const b=q(`#pDnf [data-dr="${DNF_R[+e.key-1][0]}"]`); if(b) b.click(); return; }
+    if(e.ctrlKey && !e.altKey && ["1","2","3"].includes(e.key)){ e.preventDefault(); pen({"1":0,"2":2000,"3":-1}[e.key]); return; }
+    if(e.code==="Space" && e.target.tagName!=="INPUT") e.preventDefault(); };
+  d.oncancel=e=>{ e.preventDefault(); finish("x"); };
+  openDlg(d); d.querySelectorAll(".one").forEach(fitLine);
+  setTimeout(()=>{ if(withMemo){ const box=q(q("#pSkipE").checked?"#pC":"#pE"); const c=[...box.querySelectorAll(".pcell")]; const t=c[c.length-1]; if(!q("#pSkipE").checked||!q("#pSkipC").checked){ t.focus(); } else q("[data-ok]").focus(); } else q("[data-ok]").focus();
+    setTimeout(()=>{ if(closed) return; pred=predictOf(sv); drawPred(); }, 10); }, 30);
+}
+const askMemo = (sess, sv, after) => postSolve(sess, sv, after, true);
+function dnfStatsHtml(){
+  const cnt={}, all=[]; for(const s of DB.sessions) if(!isM(s)) for(const sv of s.solves) if(sv.p===-1){ all.push(sv); const k=sv.dr||"_"; cnt[k]=(cnt[k]||0)+1; }
+  if(!all.length) return "";
+  const rows=[...DNF_R.map(([k,l])=>[l,cnt[k]||0]), ["bez powodu", cnt._||0]];
+  return `<h3 class="h3" style="margin-top:16px">Powody DNF</h3><table class="sttab" style="max-width:360px"><thead><tr><th>Powód</th><th>DNF</th><th>udział</th></tr></thead><tbody>
+    ${rows.map(([l,n])=>`<tr><th>${l}</th><td class="num">${n}</td><td class="num">${Math.round(100*n/all.length)}%</td></tr>`).join("")}</tbody></table>`;
+}
+function renderDeepStats(){
+  const rows=[]; for(const s of DB.sessions) if(!isM(s)) for(const sv of s.solves){ const m=memoCompare(sv); if(m) rows.push({s,sv,m}); }
+  const el=$("deepStats");
+  if(!rows.length){ el.innerHTML=`<p class="muted small">Brak jeszcze prób z podanym memo.</p>`+dnfStatsHtml(); return; }
+  const n=rows.length, rE=rows.filter(r=>r.m.e), rC=rows.filter(r=>r.m.c);
+  const pct=(a,b)=>b.length?Math.round(100*a.length/b.length)+"%":"–";
+  const accOf=a=>a.length?Math.round(100*a.filter(r=>r.sv.p!==-1).length/a.length)+"%":"–";
+  const same=r=>(r.m.de==null||r.m.de<0)&&(r.m.dc==null||r.m.dc<0);
+  const both=rows.filter(same), diff=rows.filter(r=>!same(r));
+  const early=rows.filter(r=>(r.m.de!=null&&r.m.de>=0&&r.m.de<r.m.ce)||(r.m.dc!=null&&r.m.dc>=0&&r.m.dc<r.m.cc)).length;
+  el.innerHTML=`<table class="kvtab" style="max-width:640px"><tbody>
+    <tr><th>Prób z podanym memo</th><td class="num">${n}</td><th>ACC</th><td class="num">${accOf(rows)}</td></tr>
+    <tr><th>Krawędzie zgodne z analizerem</th><td class="num">${pct(rE.filter(r=>r.m.de<0),rE)} <span class="muted">(${rE.length})</span></td><th>Rogi zgodne</th><td class="num">${pct(rC.filter(r=>r.m.dc<0),rC)} <span class="muted">(${rC.length})</span></td></tr>
+    <tr><th>ACC: memo w pełni zgodne</th><td class="num">${accOf(both)} <span class="muted">(${both.length})</span></td><th>ACC: memo inne</th><td class="num">${accOf(diff)} <span class="muted">(${diff.length})</span></td></tr>
+    <tr><th>Różnica przed 1. włamaniem</th><td class="num">${early}</td><th></th><td></td></tr></tbody></table>
+    <p class="note">„Przed 1. włamaniem” = Twoje memo różni się tam, gdzie kostka nie daje wyboru — to zwykle pomyłka przy memo. Różnice po włamaniu oznaczają inny wybór celu włamania niż w Analizerze. Pominięte części (np. krawędzie) nie są liczone.</p>`+dnfStatsHtml();
+}
+function renderLast(){
+  const sess=cur(), box=$("lastBox"); const sv=sess.solves[sess.solves.length-1];
+  if(!sv || TM.lastSolveId!==sv.id){ box.innerHTML=""; return; }
+  if(isM(sess)){
+    const r=mbldRes(sv);
+    box.innerHTML = `<div class="lastcard"><div class="top"><span class="res ${r.dnf?"dnf":""}">${esc(mbldStr(sv))}</span>
+      ${r.known?`<span class="muted small">punkty ${r.pts} · ${fmt(sv.t/r.n)} / kostkę${sv.m!=null?` · memo ${fmt(sv.m)} · wyk. ${fmt(sv.t-sv.m)}`:""}</span>`:""}
+      <span class="spacer"></span><button data-open>Szczegóły / edycja</button></div></div>`;
+    box.querySelector("[data-open]").onclick=()=>openSolve(sess, sv);
+    return;
+  }
+  const v=val3(sv);
+  box.innerHTML = `<div class="lastcard"><div class="top">
+      <span class="res ${v===Infinity?"dnf":""}">${v===Infinity?`DNF <span class="muted" style="font-size:14px">(${fmt(sv.t)})</span>`:fmt(v)+(sv.p===2000?"+":"")}</span>
+      ${sv.m!=null?`<span class="muted small">memo ${fmt(sv.m)} · wykonanie ${fmt(sv.t-sv.m)}</span>`:""}
+      <span class="spacer"></span>
+      <span class="penb"><button data-p="0" class="${sv.p===0?"on":""}">OK</button><button data-p="2000" class="${sv.p===2000?"on":""}">+2</button><button data-p="-1" class="${sv.p===-1?"on":""}">DNF</button></span>
+      <button data-cmt title="Komentarz">💬</button><button data-open title="Szczegóły">⋯</button><button data-del class="danger" title="Usuń">✕</button>
+    </div>
+    ${SET.reveal ? `<details class="small" style="margin-top:6px" ${sv.p===-1?"open":""}><summary style="cursor:pointer" class="muted">Memo tego scrambla</summary>${memoHtml(featOf(sv.s),{note:true})}${userMemoHtml(sv)}<div class="row" style="margin-top:6px"><button class="linkbtn" data-ana>Przeanalizuj to ułożenie w analizatorze →</button></div></details>`:""}
+  </div>`;
+  box.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>setPen(sv, +b.dataset.p));
+  box.querySelector("[data-del]").onclick=()=>delSolve(sess, sv, true);
+  box.querySelector("[data-open]").onclick=()=>openSolve(sess, sv);
+  box.querySelector("[data-cmt]").onclick=()=>{ const c=prompt("Komentarz do ułożenia:", sv.c||""); if(c!=null){ sv.c=c; saveDB(); anaMark(); } };
+  const a=box.querySelector("[data-ana]"); if(a) a.onclick=()=>analyzeInAnalyzer(sv);
+}
+function analyzeInAnalyzer(sv){
+  showView("ana"); setAnaTab("3bld");
+  $("anaScr").value = sv.s; $("anaTime").value = sv.p===-1 ? (sv.t/1000).toFixed(2) : (val3(sv)/1000).toFixed(2);
+  $("anaRes").value = sv.p===-1 ? "dnf" : "ok";
+  switchTab("ana"); runAnalysis();
+}
+
+/* ===================== MBLD: wynik po ułożeniu ===================== */
+function openMbldResult(r){
+  const sess=cur(), ms=TS.mset, n = sess.opts.n||10;
+  const list = ms && ms.sess===sess.id ? ms.list.slice() : [];
+  const lim = Math.min(60, 10*n)*60000;
+  const st = {fail:new Set(), ok:n};
+  const d=$("dlgMbld");
+  const draw = () => {
+    const okN = st.ok, pts=okN-(n-okN), dnf = okN<2 || pts<0;
+    d.innerHTML = `<div class="dlghead"><div><div class="small muted">MBLD — wpisz wynik</div>
+        <div class="bigres ${dnf?"dnf":""}">${okN}/${n} <span style="font-size:22px">${fmt(r.t)}</span></div>
+        <div class="small muted">${r.m!=null?`memo ${fmt(r.m)} · wykonanie ${fmt(r.t-r.m)} · `:""}punkty ${pts}${dnf?" · <b class='warn'>DNF</b> (mniej niż 2 kostki albo punkty &lt; 0)":""}${r.t>lim?` · <span class="warn">przekroczony limit ${lim/60000} min — wg WCA wynik liczy się na moment limitu</span>`:""}</div></div></div>
+      <div class="row" style="margin-top:12px;gap:10px">
+        <label class="ctl">Ułożone kostki <input type="number" id="mOk" min="0" max="${n}" value="${okN}" style="width:90px"></label>
+        <span class="note" style="margin:0">albo kliknij kostki, które <b>nie</b> zostały ułożone (zapamiętane do analizy):</span>
+      </div>
+      <div class="cubegrid">${Array.from({length:n},(_,i)=>`<button class="cubebtn ${st.fail.has(i)?"fail":""}" data-c="${i}">${i+1}<small>${st.fail.has(i)?"nieułożona":"ułożona"}</small></button>`).join("")}</div>
+      ${list.length<n?`<p class="note warn">Zestaw miał ${list.length}/${n} scrambli w chwili startu — zapisuję te, które są.</p>`:""}
+      <div class="row" style="margin-top:10px"><input type="text" id="mCmt" placeholder="komentarz (opcjonalnie)" style="flex:1"></div>
+      <div class="dlgfoot"><button data-discard class="danger">Odrzuć podejście</button><span class="spacer"></span><button data-dnf>Zapisz jako DNF</button><button data-save class="primary">Zapisz (Enter)</button></div>`;
+    const okIn=d.querySelector("#mOk");
+    okIn.oninput=()=>{ const v=Math.max(0,Math.min(n, Math.round(+okIn.value||0))); st.ok=v; if(st.fail.size!==n-v) st.fail.clear(); draw(); const o=d.querySelector("#mOk"); o.focus(); o.setSelectionRange(o.value.length,o.value.length); };
+    d.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{ const i=+b.dataset.c; st.fail.has(i)?st.fail.delete(i):st.fail.add(i); st.ok=n-st.fail.size; draw(); });
+    const save = (dnfAll) => {
+      const sv = {id:uid(), t:r.t, m:r.m, p: dnfAll?-1:0, d:Date.now(), s:list, n, ok: st.ok, fail: st.fail.size===n-st.ok && st.fail.size ? [...st.fail].sort((a,b)=>a-b) : (st.ok===n?[]:null), c: d.querySelector("#mCmt").value||"", over: r.t>lim || undefined};
+      sess.solves.push(sv); TM.lastSolveId=sv.id; saveDB(); anaMark(); closeDlg(d); setTimerState("idle"); newMbldSet(); renderSide(); renderLast(); renderTimerIdle(); timerEl().textContent=fmt(r.t);
+    };
+    d.querySelector("[data-save]").onclick=()=>save(false);
+    d.querySelector("[data-dnf]").onclick=()=>save(true);
+    d.querySelector("[data-discard]").onclick=()=>{ if(confirm("Odrzucić to podejście (nie zostanie zapisane)?")){ closeDlg(d); setTimerState("idle"); renderTimerIdle(); } };
+    d.onkeydown = e => { if(e.key==="Enter" && e.target.id!=="mCmt"){ e.preventDefault(); save(false); } else if(e.key==="Enter" && e.target.id==="mCmt"){ e.preventDefault(); save(false); } };
+    d.oncancel = e => { e.preventDefault(); };
+  };
+  draw(); openDlg(d); setTimeout(()=>{ const o=d.querySelector("#mOk"); o && o.select(); }, 30);
+}
+
+/* ===================== panel boczny: sesje, statystyki, lista ===================== */
+function renderSessSel(){
+  const sel=$("sessSel");
+  const ev=cur().event;
+  sel.innerHTML = DB.sessions.filter(s=>s.event===ev).map(s=>`<option value="${s.id}" ${s.id===DB.cur?"selected":""}>${esc(s.name)} (${s.solves.length})</option>`).join("")
+    + `<option value="__new">＋ nowa sesja ${EV[ev]}</option>`;
+  document.querySelectorAll("#evBar button").forEach(b=>b.classList.toggle("on", b.dataset.ev===ev));
+}
+function switchEvent(ev){
+  if(!EV[ev] || cur().event===ev) return;
+  DB.lastByEv = DB.lastByEv || {}; DB.lastByEv[cur().event]=DB.cur;
+  let s = DB.sessions.find(x=>x.id===DB.lastByEv[ev] && x.event===ev) || DB.sessions.find(x=>x.event===ev);
+  if(!s){ s=newSession(EV[ev], ev); DB.sessions.push(s); anaMark(); }
+  switchSession(s.id);
+}
+function switchSession(id){
+  DB.cur=id; saveDB(); TM.lastSolveId=null; TS.scr=null; TS.hist=[];
+  if(!isM(cur())){ TS.mset=null; cancelJob(TS.mjob); TS.mjob=null; nextScramble(); } else renderScramble();
+  renderAllTimer();
+}
+function createSession(event){
+  const name = prompt(`Nazwa nowej sesji ${EV[event]}:`, `${EV[event]} ${DB.sessions.filter(s=>s.event===event).length+1}`);
+  if(name==null){ renderSessSel(); return; }
+  const s=newSession(name.trim()||EV[event], event); DB.sessions.push(s); switchSession(s.id); anaMark();
+}
+function statsTable(head, rows){
+  return `<table class="sttab"><thead><tr><th></th>${head.map(h=>`<th class="num">${h}</th>`).join("")}</tr></thead><tbody>`
+    + rows.map(r=>`<tr><th>${r[0]}</th>${r.slice(1).map(v=>`<td class="num">${v}</td>`).join("")}</tr>`).join("") + `</tbody></table>`;
+}
+function kvTable(items){ // [klucz, wartość] po dwie pary w wierszu
+  let h=`<table class="kvtab"><tbody>`;
+  for(let i=0;i<items.length;i+=2){ const a=items[i], b=items[i+1];
+    h+=`<tr><th>${a[0]}</th><td class="num">${a[1]}</td>${b?`<th>${b[0]}</th><td class="num">${b[1]}</td>`:`<th></th><td></td>`}</tr>`; }
+  return h+`</tbody></table>`;
+}
+function renderStats(){
+  const sess=cur(), el=$("tStats"), sv=sess.solves;
+  const avg = a => a.length ? a.reduce((x,y)=>x+y,0)/a.length : null;
+  if(isM(sess)){
+    const rs=sv.map(mbldRes), known=rs.filter(r=>r.known);
+    const succ=rs.filter(r=>r.known && !r.dnf).length;
+    const bestS = sv.filter(s=>mbldKey(s)!==Infinity).sort((a,b)=>mbldKey(a)-mbldKey(b))[0];
+    const cubes=known.reduce((a,r)=>a+r.n,0), okc=known.reduce((a,r)=>a+r.ok,0);
+    const tpc = sv.filter(s=>s.n).map(s=>s.t/s.n), mpc = sv.filter(s=>s.n && s.m!=null).map(s=>s.m/s.n);
+    const last=sv[sv.length-1];
+    $("tSum").innerHTML=""; renderHist(null);
+    el.innerHTML = statsTable(["ostatnie","najlepsze"], [
+        ["wynik", last?esc(mbldStr(last)):"–", bestS?esc(mbldStr(bestS)):"–"],
+        ["punkty", last&&mbldRes(last).known?mbldRes(last).pts:"–", bestS?mbldRes(bestS).pts:"–"]])
+      + kvTable([["podejść", sv.length], ["udane", sv.length?Math.round(100*succ/sv.length)+"%":"–"],
+        ["kostki", `${okc}/${cubes}`], ["skuteczność", cubes?Math.round(100*okc/cubes)+"%":"–"],
+        ["śr. punkty", known.length?(known.reduce((a,r)=>a+r.pts,0)/known.length).toFixed(1):"–"], ["czas/kostkę", fmt(avg(tpc))],
+        ...(mpc.length?[["memo/kostkę", fmt(avg(mpc))]]:[])]);
+    return;
+  }
+  const vals=sv.map(val3), n=vals.length, ok=vals.filter(v=>v!==Infinity);
+  const single = {cur: n?vals[n-1]:null, best: ok.length?Math.min(...ok):null};
+  const mo3=rolling(vals,3,meanOf), ao5=rolling(vals,5,avgOf), ao12=rolling(vals,12,avgOf);
+  const okMemo = sv.filter(s=>s.p!==-1 && s.m!=null);
+  let streak=0, bestStreak=0, run=0; for(const v of vals){ if(v!==Infinity){ run++; bestStreak=Math.max(bestStreak,run); } else run=0; } streak=run;
+  const acc = n ? ok.length/n : null;
+  const lastN = k => { const a=vals.slice(-k); return a.length ? Math.round(100*a.filter(v=>v!==Infinity).length/a.length)+"%" : "–"; };
+  el.innerHTML = statsTable(["bieżące","najlepsze"], [
+      ["czas", fmt(single.cur), fmt(single.best)], ["mo3", fmt(mo3.cur), fmt(mo3.best)], ["ao5", fmt(ao5.cur), fmt(ao5.best)], ["ao12", fmt(ao12.cur), fmt(ao12.best)]]);
+  const srt=[...ok].sort((a,b)=>a-b), med = srt.length ? (srt.length%2 ? srt[(srt.length-1)/2] : (srt[srt.length/2-1]+srt[srt.length/2])/2) : null;
+  $("tSum").innerHTML = `<table class="sttab sumtab"><thead><tr><th>Udane</th><th>Skuteczność</th><th>Śr. udanych</th><th>Mediana udanych</th></tr></thead>
+    <tbody><tr><td>${ok.length} / ${n}</td><td>${acc==null?"–":Math.round(acc*100)+"%"}</td><td>${fmt(avg(ok))}</td><td>${fmt(med)}</td></tr></tbody></table>`;
+  renderHist(ok, vals[n-1]);
+}
+let listLimit = 10;
+function renderList(){
+  const sess=cur(), sv=sess.solves, t=$("tList");
+  $("tListTitle").textContent = `Próby sesji (${sv.length})`;
+  if(!sv.length){ t.innerHTML=`<tr><td class="muted" style="font-family:inherit;padding:12px">Brak ułożeń w tej sesji.</td></tr>`; return; }
+  const from=Math.max(0, sv.length-listLimit);
+  let rows="";
+  rows += isM(sess) ? `<thead><tr><th>#</th><th>Wynik</th><th>Punkty</th></tr></thead><tbody>` : `<thead><tr><th>#</th><th>Czas</th><th>Memo</th><th>EXE</th></tr></thead><tbody>`;
+  if(isM(sess)){
+    const best = sv.filter(s=>mbldKey(s)!==Infinity).sort((a,b)=>mbldKey(a)-mbldKey(b))[0];
+    for(let i=sv.length-1;i>=from;i--){ const s=sv[i], r=mbldRes(s);
+      rows += `<tr data-i="${i}" class="${r.dnf?"dnf":""} ${s===best?"best":""}" title="${esc(fmtDate(s.d))}${s.c?"\n"+esc(s.c):""}"><td class="n">${i+1}</td><td class="r">${esc(mbldStr(s))}</td><td class="sub">${r.known?r.pts+" pkt":""}</td></tr>`; }
+  } else {
+    const vals=sv.map(val3), ok=vals.filter(v=>v!==Infinity), best=ok.length?Math.min(...ok):null;
+    for(let i=sv.length-1;i>=from;i--){ const s=sv[i], v=vals[i];
+      rows += `<tr data-i="${i}" class="${v===Infinity?"dnf":""} ${v===best?"best":""}" title="${esc(fmtDate(s.d))}${s.c?"\n"+esc(s.c):""}"><td class="n">${i+1}</td>
+        <td class="r">${v===Infinity?`DNF${s.dr?` <span class="dr">${esc(dnfLabel(s))}</span>`:""}`:fmt(v)+(s.p===2000?"+":"")}${s.c?" 💬":""}</td><td class="sub">${s.m!=null?fmt(s.m):""}</td><td class="sub">${s.m!=null?fmt(s.t-s.m):""}</td></tr>`; }
+  }
+  if(from>0) rows += `<tr data-more><td colspan="4" style="text-align:center;font-family:inherit"><button class="linkbtn">pokaż więcej (starszych: ${from})</button></td></tr>`;
+  t.innerHTML = rows+"</tbody>";
+  t.onclick = e => { const tr=e.target.closest("tr"); if(!tr || tr.parentNode.tagName==="THEAD") return; if(tr.hasAttribute("data-more")){ listLimit+=listLimit<50?40:200; renderList(); return; } if(tr.dataset.i!=null) openSolve(sess, sv[+tr.dataset.i]); };
+}
+function renderSessOpts(){
+  const s=cur(); $("sessName").value=s.name;
+  const first=s.solves[0], last=s.solves[s.solves.length-1];
+  $("sessInfo").innerHTML = `${EV[s.event]} · ${s.solves.length} ${isM(s)?"podejść":"ułożeń"}${first?` · ${fmtDate(first.d).slice(0,10)} → ${fmtDate(last.d).slice(0,10)}`:""}${s.src?` · zaimportowana (${esc(s.src.from||"csTimer")})`:""}`;
+}
+function renderSide(){ renderSessSel(); renderStats(); renderList(); renderSessOpts(); }
+function renderAllTimer(){ applyWidgets(); renderSide(); renderScramble(); renderLast(); renderTimerIdle(); }
+
+/* ===================== szczegóły ułożenia ===================== */
+function openSolve(sess, sv){
+  const d=$("dlgSolve"), M=isM(sess), idx=sess.solves.indexOf(sv);
+  const draw = () => {
+    let body="";
+    if(M){
+      const r=mbldRes(sv), fails=new Set(sv.fail||[]);
+      body = `<div class="bigres ${r.dnf?"dnf":""}">${esc(mbldStr(sv))}</div>
+        <div class="small muted">${fmtDate(sv.d)}${r.known?` · punkty ${r.pts} · ${fmt(sv.t/r.n)} / kostkę`:""}${sv.m!=null?` · memo ${fmt(sv.m)} · wykonanie ${fmt(sv.t-sv.m)}`:""}${sv.over?` · <span class="warn">po limicie czasu</span>`:""}</div>
+        <div class="row" style="margin-top:12px;gap:10px;align-items:flex-end">
+          <label class="ctl">Ułożone <input type="number" id="sdOk" min="0" max="${r.n}" value="${r.ok??""}" style="width:80px"></label>
+          <label class="ctl">z <input type="number" id="sdN" min="2" max="200" value="${r.n}" style="width:80px"></label>
+          <label class="ctl">Czas <input type="text" id="sdT" value="${esc(fmt(sv.t))}" style="width:110px"></label>
+          <label class="small muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="sdDnf" ${sv.p===-1?"checked":""}> DNF</label>
+        </div>
+        ${(sv.s||[]).length?`<p class="note">Kliknij scramble, żeby oznaczyć kostkę jako nieułożoną (do analizy MBLD).</p>${scrListHtml(sv.s, sv.fail, true)}`:`<p class="note">Brak zapisanych scrambli tego podejścia.</p>`}`;
+    } else {
+      const v=val3(sv);
+      body = `<div class="bigres ${v===Infinity?"dnf":""}">${v===Infinity?`DNF <span class="muted" style="font-size:20px">(${fmt(sv.t)})</span>`:fmt(v)+(sv.p===2000?"+":"")}</div>
+        <div class="small muted">${fmtDate(sv.d)}${sv.m!=null?` · memo ${fmt(sv.m)} · wykonanie ${fmt(sv.t-sv.m)}`:""}</div>
+        <div class="row" style="margin-top:10px;gap:10px"><span class="penb"><button data-p="0" class="${sv.p===0?"on":""}">OK</button><button data-p="2000" class="${sv.p===2000?"on":""}">+2</button><button data-p="-1" class="${sv.p===-1?"on":""}">DNF</button></span>
+          <label class="small muted" style="display:flex;gap:6px;align-items:center">czas <input type="text" id="sdT" value="${esc(fmt(sv.t))}" style="width:100px"></label>
+          <label class="small muted" style="display:flex;gap:6px;align-items:center">memo <input type="text" id="sdM" value="${sv.m!=null?esc(fmt(sv.m)):""}" style="width:90px"></label></div>
+        ${v===Infinity?dnfReasonHtml(sv):""}
+        <div class="pscr one" style="user-select:all">${esc(sv.s||"(brak scrambla)")}</div>
+        ${memoHtml(featOf(sv.s),{note:true})}${userMemoHtml(sv)}
+        ${sv.s?`<div class="row" style="margin-top:6px"><button class="linkbtn" data-um>${sv.um?"Popraw moje memo":"Podaj moje memo"}</button></div>`:""}`;
+    }
+    d.innerHTML = `<div class="dlghead"><div><div class="small muted">${esc(sess.name)} · ${M?"podejście":"ułożenie"} #${idx+1}</div></div><button data-x>✕</button></div>
+      ${body}
+      <div class="row" style="margin-top:10px"><input type="text" id="sdC" placeholder="komentarz" value="${esc(sv.c||"")}" style="flex:1"></div>
+      <div class="dlgfoot"><button data-del class="danger">Usuń</button>${!M&&sv.s?`<button data-ana>Analizuj w analizatorze</button>`:""}<span class="spacer"></span><button data-save class="primary">Zapisz</button></div>`;
+    d.querySelector("[data-x]").onclick=()=>closeDlg(d);
+    if(!M) dnfReasonBind(d, sv, ()=>renderList());
+    d.querySelectorAll(".one").forEach(fitLine);
+    d.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>{ sv.p=+b.dataset.p; saveDB(); anaMark(); renderSide(); renderLast(); draw(); });
+    if(M) d.querySelectorAll(".scrlist li").forEach((li,i)=>{ li.style.cursor="pointer"; li.onclick=()=>{ const f=new Set(sv.fail||[]); f.has(i)?f.delete(i):f.add(i); sv.fail=[...f].sort((a,b)=>a-b); sv.ok=(sv.n||sv.s.length)-sv.fail.length; saveDB(); anaMark(); renderSide(); renderLast(); draw(); }; });
+    d.querySelector("[data-del]").onclick=()=>{ if(delSolve(sess, sv, true)) closeDlg(d); };
+    const an=d.querySelector("[data-ana]"); if(an) an.onclick=()=>{ closeDlg(d); analyzeInAnalyzer(sv); };
+    const um=d.querySelector("[data-um]"); if(um) um.onclick=()=>{ closeDlg(d); askMemo(sess, sv, ()=>openSolve(sess, sv)); };
+    d.querySelector("[data-save]").onclick=()=>{
+      const t=parseTime(d.querySelector("#sdT").value); if(t==null||Number.isNaN(t)){ toast("Nie rozumiem czasu"); return; }
+      sv.t=t; sv.c=d.querySelector("#sdC").value;
+      if(M){ const n=Math.max(2,Math.round(+d.querySelector("#sdN").value||sv.n)); const okv=d.querySelector("#sdOk").value; sv.n=n; sv.ok= okv===""?null:Math.max(0,Math.min(n,Math.round(+okv))); sv.p=d.querySelector("#sdDnf").checked?-1:0;
+        if(sv.fail && sv.ok!=null && sv.fail.length!==n-sv.ok) sv.fail=null; }
+      else { const m=d.querySelector("#sdM").value.trim(); if(m){ const mm=parseTime(m); if(mm==null||Number.isNaN(mm)||mm>t){ toast("Memo musi być krótsze od czasu"); return; } sv.m=mm; } else sv.m=null; }
+      saveDB(); anaMark(); renderSide(); renderLast(); closeDlg(d); };
+  };
+  draw(); openDlg(d); d.querySelectorAll(".one").forEach(fitLine);
+}
+function addManual(){
+  const sess=cur(), M=isM(sess), d=$("dlgEdit");
+  d.innerHTML = `<div class="dlghead"><div><div class="small muted">${esc(sess.name)}</div><h3>Dodaj ${M?"podejście MBLD":"ułożenie"} ręcznie</h3></div><button data-x>✕</button></div>
+    <div class="row" style="gap:10px;margin-top:8px;align-items:flex-end">
+      <label class="ctl">Czas <input type="text" id="amT" placeholder="${M?"45:12.3":"24.37"}" style="width:110px"></label>
+      <label class="ctl">Memo (opcjonalnie) <input type="text" id="amM" style="width:110px"></label>
+      ${M?`<label class="ctl">Ułożone <input type="number" id="amOk" style="width:80px"></label><label class="ctl">z <input type="number" id="amN" value="${sess.opts.n||10}" style="width:80px"></label>`
+         :`<label class="ctl">Wynik <select id="amP"><option value="0">OK</option><option value="2000">+2</option><option value="-1">DNF</option></select></label>`}
+    </div>
+    ${M?"":`<label class="ctl" style="margin-top:10px">Scramble <textarea id="amS" class="inp" rows="2">${esc(TS.scr?TS.scr.s:"")}</textarea></label>`}
+    <div class="dlgfoot"><button data-x2>Anuluj</button><button data-ok class="primary">Dodaj</button></div>`;
+  d.querySelector("[data-x]").onclick=d.querySelector("[data-x2]").onclick=()=>closeDlg(d);
+  d.querySelector("[data-ok]").onclick=()=>{
+    const t=parseTime(d.querySelector("#amT").value); if(t==null||Number.isNaN(t)){ toast("Nie rozumiem czasu"); return; }
+    const mv=d.querySelector("#amM").value.trim(), m = mv ? parseTime(mv) : null; if(m!=null && (Number.isNaN(m)||m>t)){ toast("Złe memo"); return; }
+    if(M){ const n=Math.max(2,Math.round(+d.querySelector("#amN").value||10)), okv=d.querySelector("#amOk").value;
+      sess.solves.push({id:uid(), t, m, p:0, d:Date.now(), s:[], n, ok: okv===""?null:Math.max(0,Math.min(n,Math.round(+okv))), fail:null, c:"ręcznie"}); }
+    else { const s=d.querySelector("#amS").value.trim().replace(/\s+/g," "); sess.solves.push({id:uid(), t, m, p:+d.querySelector("#amP").value, d:Date.now(), s, c:""}); if(TS.scr && s===TS.scr.s) nextScramble(); }
+    saveDB(); anaMark(); closeDlg(d); renderSide(); };
+  openDlg(d); setTimeout(()=>d.querySelector("#amT").focus(),30);
+}
+function editScramble(){
+  const d=$("dlgEdit");
+  d.innerHTML = `<div class="dlghead"><div><h3>Własny scramble</h3><div class="small muted">Wklej scramble (np. z zawodów). Można też wkleić wiele — po jednym w linii — wtedy timer poda je po kolei.</div></div><button data-x>✕</button></div>
+    <textarea id="esS" class="inp" rows="5" style="margin-top:10px" placeholder="R U2 F' …"></textarea>
+    <div class="dlgfoot"><button data-x2>Anuluj</button><button data-ok class="primary">Użyj</button></div>`;
+  d.querySelector("[data-x]").onclick=d.querySelector("[data-x2]").onclick=()=>closeDlg(d);
+  d.querySelector("[data-ok]").onclick=()=>{
+    const lines=d.querySelector("#esS").value.split(/\r?\n/).map(l=>l.replace(/^\s*\d+[\.\)]\s*/,"").trim().replace(/\s+/g," ")).filter(Boolean);
+    if(!lines.length){ closeDlg(d); return; }
+    const bad=lines.filter(l=>!featOf(l).ok); if(bad.length) toast(`Uwaga: ${bad.length} scrambli ma ruchy, których analiza nie obsługuje (np. ${bad[0].split(" ").find(m=>!BLD.MOVE_RE.test(m))||"?"}).`, 4000);
+    if(lines.length===1){ if(TS.scr) TS.hist.push(TS.scr); TS.scr={s:lines[0], src:"manual"}; renderScramble(); }
+    else startTraining(lines, "wklejona lista");
+    closeDlg(d); };
+  openDlg(d); setTimeout(()=>d.querySelector("#esS").focus(),30);
+}
+function startTraining(list, name){
+  const d=$("dlgEdit"), ss=DB.sessions.filter(s=>!isM(s)), c=cur();
+  const defName = `Trening: ${name}`.slice(0,60);
+  d.innerHTML = `<div class="dlghead"><div><div class="small muted">${list.length} scrambli · ${esc(name)}</div><h3>Gdzie zapisywać próby z tego treningu?</h3></div><button data-x>✕</button></div>
+    <label class="trchoice"><input type="radio" name="trWhere" value="new" checked> <b>Nowa sesja</b>
+      <input type="text" id="trName" value="${esc(defName)}" style="flex:1;margin-left:8px"></label>
+    <label class="trchoice"><input type="radio" name="trWhere" value="old"> <b>Istniejąca sesja</b>
+      <select id="trSess" style="flex:1;margin-left:8px">${ss.map(s=>`<option value="${s.id}" ${s===c?"selected":""}>${esc(s.name)} (${s.solves.length})</option>`).join("")}</select></label>
+    <p class="note">Scramble pojawią się po kolei w timerze, a ułożenia trafią do wybranej sesji.</p>
+    <div class="dlgfoot"><button data-x2>Anuluj</button><span class="spacer"></span><button data-ok class="primary">Zacznij trening</button></div>`;
+  const q=s=>d.querySelector(s), pick=v=>{ q(`input[value="${v}"]`).checked=true; };
+  q("#trName").onfocus=()=>pick("new"); q("#trSess").onfocus=()=>pick("old"); q("#trSess").onchange=()=>pick("old");
+  if(!ss.length) q('input[value="old"]').disabled=true;
+  q("[data-x]").onclick=q("[data-x2]").onclick=()=>closeDlg(d);
+  q("[data-ok]").onclick=()=>{
+    const where=q('input[name="trWhere"]:checked').value;
+    closeDlg(d);
+    if(where==="new"){ const s=newSession(q("#trName").value.trim()||defName, "333ni"); DB.sessions.push(s); switchSession(s.id); anaMark(); }
+    else if(q("#trSess").value!==c.id) switchSession(q("#trSess").value);
+    beginTraining(list, name);
+  };
+  d.onkeydown=e=>{ if(e.key==="Enter" && e.target.tagName!=="SELECT"){ e.preventDefault(); q("[data-ok]").click(); } };
+  d.onclose=()=>{ d.onkeydown=null; d.onclose=null; };
+  openDlg(d); setTimeout(()=>q("[data-ok]").focus(), 30);
+}
+function beginTraining(list, name){
+  if(isM(cur())){ const t=DB.sessions.find(s=>!isM(s)); if(t) switchSession(t.id); }
+  TS.train={list, i:0, name}; TS.scr=null; showView("timer"); nextScramble(); toast(`Trening: ${list.length} scrambli w kolejce`);
+}
+
+/* ===================== klawiatura i dotyk ===================== */
+function bindInput(){
+  document.addEventListener("keydown", e=>{
+    if(blocked(e)) return;
+    if(TM.st==="running"){
+      if(e.key==="Escape"){ e.preventDefault(); cancelRun(); return; }
+      if(["Shift","Control","Alt","Meta","CapsLock","Tab"].includes(e.key)) return;
+      e.preventDefault(); if(!e.repeat) press(); return;
+    }
+    if(e.ctrlKey && !e.altKey && !e.shiftKey && ["1","2","3"].includes(e.key)){
+      const sess=cur(), sv=sess.solves[sess.solves.length-1]; if(sv && !isM(sess)){ e.preventDefault(); setPen(sv, {"1":0,"2":2000,"3":-1}[e.key]); } return; }
+    if(e.ctrlKey && (e.key==="z"||e.key==="Z") && !e.shiftKey){ const sess=cur(), sv=sess.solves[sess.solves.length-1]; if(sv){ e.preventDefault(); delSolve(sess, sv, true); } return; }
+    if(e.code==="Space" || e.key===" "){ e.preventDefault(); if(!e.repeat) press(); }
+  });
+  document.addEventListener("keyup", e=>{
+    if(TM.st==="idle") return;
+    if(e.code==="Space" || e.key===" " || TM.st==="stopped"){ if(blocked(e) && TM.st!=="stopped") return; e.preventDefault(); release(); }
+  });
+  // po kliknięciu / zmianie w widoku timera oddaj fokus, żeby spacja od razu sterowała timerem
+  const tv=$("view-timer");
+  tv.addEventListener("click", e=>{ const b=e.target.closest("button"); if(b) b.blur(); });
+  tv.addEventListener("change", e=>{ const t=e.target; if(t.matches("select, input[type=number]")) t.blur(); });
+  $("mbldN").addEventListener("keydown", e=>{ if(e.key==="Enter") e.target.blur(); });
+  const ta=$("timerArea");
+  ta.addEventListener("touchstart", e=>{ if(e.target.closest("button,a,input")) return; e.preventDefault(); press(); }, {passive:false});
+  ta.addEventListener("touchend", e=>{ if(e.target.closest("button,a,input")) return; e.preventDefault(); release(); }, {passive:false});
+  window.addEventListener("blur", ()=>{ if(TM.st==="holding"||TM.st==="ready"){ clearTimeout(TM.holdT); setTimerState("idle"); renderTimerIdle(); } });
+  window.addEventListener("beforeunload", e=>{ if(TM.st==="running"){ e.preventDefault(); e.returnValue=""; } saveDB(true); });
+}
+
+/* ===================== import / eksport ===================== */
+const tsToMs = ts => ts>1e12 ? ts : ts*1000;
+function parseMbfScrambles(str){ return String(str||"").split(/\r?\n/).map(l=>l.replace(/^\s*\d+\)\s*/,"").trim()).filter(Boolean); }
+function importCsBackup(d){
+  let meta=(d.properties||{}).sessionData; if(typeof meta==="string"){ try{ meta=JSON.parse(meta); }catch(e){ meta={}; } } meta=meta||{};
+  const rep={sessions:0, added:0, skipped:0, mbf:0};
+  for(const key of Object.keys(d)){
+    const m=key.match(/^session(\d+)$/); if(!m || !Array.isArray(d[key]) || !d[key].length) continue;
+    const info=meta[m[1]]||{}, opt=info.opt||{}, type=opt.scrType||"333";
+    if(type!=="333ni" && type!=="333mbf"){ rep.skipped++; continue; }
+    const name = info.name!=null ? String(info.name) : "sesja "+m[1];
+    const srcKey = "cs:"+m[1]+":"+name;
+    let sess = DB.sessions.find(s=>s.src && s.src.key===srcKey);
+    if(!sess){ sess=newSession(name+" (csTimer)", type); sess.src={key:srcKey, from:"csTimer"}; DB.sessions.push(sess); rep.sessions++; }
+    const have=new Set(sess.solves.map(s=>s.d+"|"+(Array.isArray(s.s)?s.s.join("\n"):s.s)));
+    for(const r of d[key]){
+      if(!Array.isArray(r) || !Array.isArray(r[0])) continue;
+      const t=r[0], pen=t[0], ms=t[1], date=tsToMs(r[3]||0);
+      let sv;
+      if(type==="333mbf"){
+        const list=parseMbfScrambles(r[1]); const cm=String(r[2]||""), mm=cm.match(/(\d+)\s*\/\s*(\d+)/);
+        const n = mm ? +mm[2] : list.length || null;
+        sv={id:uid(), t:ms, m: t.length>=3 ? t[t.length-1] : null, p: pen===-1?-1:0, d:date, s:list, n: n||list.length||2, ok: mm? +mm[1] : null, fail:null, c:cm};
+        if(sv.m!=null && (sv.m<=0 || sv.m>=ms)) sv.m=null;
+        rep.mbf++;
+      } else {
+        const scr=String(r[1]||"").trim(); if(!scr) continue;
+        sv={id:uid(), t:ms, m: t.length===3 && t[2]>0 && t[2]<ms ? t[2] : null, p: pen===-1?-1: pen===2000?2000:0, d:date, s:scr, c:String(r[2]||"")};
+      }
+      const k=sv.d+"|"+(Array.isArray(sv.s)?sv.s.join("\n"):sv.s); if(have.has(k)) continue; have.add(k);
+      sess.solves.push(sv); rep.added++;
+    }
+    sess.solves.sort((a,b)=>a.d-b.d);
+  }
+  return rep;
+}
+function importOwn(d){
+  const rep={sessions:0, added:0, skipped:0};
+  for(const s of d.sessions||[]){
+    if(!s || !Array.isArray(s.solves) || !EV[s.event]) { rep.skipped++; continue; }
+    let sess=DB.sessions.find(x=>x.id===s.id);
+    if(!sess){ sess=Object.assign(newSession(s.name, s.event), {id:s.id, created:s.created||Date.now(), opts:s.opts||{}, src:s.src}); sess.solves=[]; DB.sessions.push(sess); rep.sessions++; }
+    const have=new Set(sess.solves.map(x=>x.id));
+    for(const x of s.solves){ if(have.has(x.id)) continue; sess.solves.push(x); rep.added++; }
+    sess.solves.sort((a,b)=>a.d-b.d);
+  }
+  return rep;
+}
+function importCsv(name, text){
+  const rows = Core.parseCsTimer(text, name);
+  const sess=newSession(name.replace(/\.csv$/i,""), "333ni"); sess.src={key:"csv:"+name, from:"CSV"};
+  const exist=DB.sessions.find(s=>s.src && s.src.key===sess.src.key); const target = exist || sess;
+  const have=new Set(target.solves.map(s=>s.d+"|"+s.s)); let added=0;
+  for(const r of rows){
+    const d = r.date ? new Date(r.date.replace(" ","T")).getTime() : Date.now();
+    const t = r.time!=null ? Math.round((r.time - (r.plus2?2:0))*1000) : 0;
+    const sv={id:uid(), t, m: r.memo!=null ? Math.round(r.memo*1000) : null, p: r.dnf?-1: r.plus2?2000:0, d: isNaN(d)?Date.now():d, s:r.scramble, c:r.comment||""};
+    const k=sv.d+"|"+sv.s; if(have.has(k)) continue; have.add(k); target.solves.push(sv); added++;
+  }
+  target.solves.sort((a,b)=>a.d-b.d);
+  if(!exist) DB.sessions.push(target);
+  return {sessions: exist?0:1, added, skipped:0};
+}
+async function importFiles(files){
+  const parts=[];
+  for(const f of files){
+    try{
+      const text=await f.text();
+      if(/^\s*\{/.test(text)){
+        const d=JSON.parse(text);
+        const r = d.app==="bld-timer" ? importOwn(d) : importCsBackup(d);
+        parts.push(`${f.name}: ${r.sessions} nowych sesji, +${r.added} ułożeń/podejść${r.skipped?`, pominięto ${r.skipped} sesji innych konkurencji`:""}`);
+      } else { const r=importCsv(f.name, text); parts.push(`${f.name}: +${r.added} ułożeń`); }
+    }catch(e){ parts.push(`${f.name}: błąd — ${e.message}`); }
+  }
+  saveDB(); anaMark(); renderAllTimer();
+  const msg=parts.join(" · "); $("dMsg").textContent=msg; try{ $("importMsg").textContent=msg; }catch(e){}
+  toast(msg, 6000);
+}
+function exportCs(sessions){
+  const out={}, meta={};
+  sessions.forEach((s,i)=>{ const k=i+1;
+    out["session"+k] = s.solves.map(sv=>{
+      if(isM(s)){ const r=mbldRes(sv); const t=[sv.p===-1?-1:0, sv.t]; if(sv.m!=null) t.push(sv.m);
+        return [t, (sv.s||[]).map((x,j)=>`${j+1}) ${x}`).join("\n"), (r.ok!=null?`${r.ok}/${r.n}`:"")+(sv.c?" "+sv.c:""), Math.floor(sv.d/1000)]; }
+      const t=[sv.p, sv.t]; if(sv.m!=null) t.push(sv.m);
+      return [t, sv.s||"", sv.c||"", Math.floor(sv.d/1000)]; });
+    meta[k] = {name:s.name, opt:{scrType:s.event}, rank:k};
+  });
+  out.properties = {sessionData: JSON.stringify(meta)};
+  return JSON.stringify(out);
+}
+const exportOwn = sessions => JSON.stringify({app:"bld-timer", v:1, exported:Date.now(), sessions});
+
+/* ===================== analiza: integracja z analizatorem ===================== */
+let VIEW="timer", ANATAB="3bld", anaDataDirty=true;
+window.anaVisible = () => VIEW==="ana" && ANATAB==="3bld";
+function anaMark(){ anaDataDirty=true; if(VIEW==="ana") refreshAna(); }
+const anaObjs = new Map();
+function anaSync(){
+  anaDataDirty=false;
+  const solves=[], sessions={};
+  for(const sess of DB.sessions){
+    if(isM(sess)) continue;
+    const list=[];
+    sess.solves.forEach((sv,i)=>{
+      const short = sv.t<5000;
+      if(short && sv.p!==-1) return;                       // pomyłka timera (jak w analizatorze)
+      const key=sess.id+":"+sv.id;
+      let o=anaObjs.get(key);
+      if(!o || o.scramble!==sv.s){ o={id:key, f:null, err:null, pyHash:null}; anaObjs.set(key,o); }
+      Object.assign(o, {sess:sess.id, file:sess.name, no:i+1, date:fmtDate(sv.d), scramble:sv.s, comment:sv.c||"", dnf:sv.p===-1, plus2:sv.p===2000,
+        time: short ? null : Math.floor((sv.t+(sv.p===2000?2000:0))/10)/100,
+        memo: (!short && sv.m!=null) ? Math.floor(sv.m/10)/100 : null, exec: (!short && sv.m!=null) ? Math.floor((sv.t-sv.m)/10)/100 : null});
+      if(!o.scramble){ o.f=null; o.err="brak scrambla"; o.pyHash=PY_HASH; }
+      list.push(o);
+    });
+    solves.push(...list);
+    sessions[sess.id]=sessMeta(sess.id, sess.name, sess.src?"cs":"timer", list);
+  }
+  solves.sort((a,b)=> a.date<b.date?-1: a.date>b.date?1:0);
+  state.solves=solves; state.sessions=sessions; state.ver++;
+}
+function refreshAna(){
+  if(ANATAB==="3bld"){ if(anaDataDirty) anaSync(); render(); analyzePending().catch(()=>{}); }
+  else renderMbld();
+}
+function setAnaTab(t){
+  ANATAB=t;
+  document.querySelectorAll("[data-anatab]").forEach(b=>b.classList.toggle("on", b.dataset.anatab===t));
+  $("ana3").classList.toggle("hidden", t!=="3bld"); $("anaM").classList.toggle("hidden", t!=="mbld");
+  refreshAna();
+}
+function anaScope(kind){
+  const c=cur(); if(isM(c)){ toast("Bieżąca sesja to MBLD — wybierz sesję 3BLD w timerze."); return; }
+  if(anaDataDirty) anaSync();
+  for(const k of ["trainFrom","trainTo","testFrom","testTo"]) $(k).value="";
+  state.overrides={};
+  if(kind==="cur") for(const id of Object.keys(state.sessions)) state.overrides[id]={train:id===c.id, test:false};
+  if(kind==="test"){ for(const id of Object.keys(state.sessions)) state.overrides[id]={train:id!==c.id, test:id===c.id}; $("testFrom").value="2000-01-01"; }
+  dataChanged();
+  toast(kind==="cur"?`Analiza: tylko sesja „${c.name}”`: kind==="all"?"Analiza: wszystkie sesje 3BLD":`Test: „${c.name}”, trening: pozostałe sesje`);
+}
+
+/* ===================== analiza MBLD ===================== */
+function mbldAttempts(){
+  const scope=$("mScope").value, c=cur(), from=$("mFrom").value, to=$("mTo").value;
+  const sess = scope==="cur" && isM(c) ? [c] : DB.sessions.filter(isM);
+  const out=[]; for(const s of sess) for(const sv of s.solves){ const dd=fmtDate(sv.d).slice(0,10); if((from&&dd<from)||(to&&dd>to)) continue; out.push({sess:s, sv, r:mbldRes(sv)}); }
+  out.sort((a,b)=>a.sv.d-b.sv.d); return out;
+}
+function lineChart(pts, opts){ // pts: [{x:i, y}], proste SVG
+  if(pts.length<2) return `<p class="muted small">Za mało podejść na wykres.</p>`;
+  const W=640, H=180, P=34, ys=pts.map(p=>p.y), lo=Math.min(...ys), hi=Math.max(...ys), span=(hi-lo)||1;
+  const X=i=>P+(W-P-10)*i/(pts.length-1), Y=v=>H-22-(H-34)*(v-lo)/span;
+  const ticks=[lo, lo+span/2, hi];
+  return `<div class="chbox"><svg viewBox="0 0 ${W} ${H}">${ticks.map(t=>`<line class="gr" x1="${P}" x2="${W-10}" y1="${Y(t)}" y2="${Y(t)}"/><text x="${P-4}" y="${Y(t)+4}" text-anchor="end">${esc(opts.f(t))}</text>`).join("")}
+    <polyline fill="none" stroke="${opts.color||"var(--s1)"}" stroke-width="2" points="${pts.map((p,i)=>`${X(i)},${Y(p.y)}`).join(" ")}"/>
+    ${pts.map((p,i)=>`<circle cx="${X(i)}" cy="${Y(p.y)}" r="3" fill="${p.bad?"var(--bad)":(opts.color||"var(--s1)")}"><title>${esc(p.t||"")}</title></circle>`).join("")}
+    <text class="ttl" x="${P}" y="${H-4}">${esc(opts.title||"")}</text></svg></div>`;
+}
+function renderMbld(){
+  const A=mbldAttempts(), body=$("mBody");
+  if(!A.length){ body.innerHTML=`<div class="panel muted">Brak podejść MBLD w wybranych danych.</div>`; return; }
+  const known=A.filter(a=>a.r.known), succ=known.filter(a=>!a.r.dnf);
+  const cubes=known.reduce((s,a)=>s+a.r.n,0), ok=known.reduce((s,a)=>s+a.r.ok,0);
+  const best=A.filter(a=>mbldKey(a.sv)!==Infinity).sort((a,b)=>mbldKey(a.sv)-mbldKey(b.sv))[0];
+  const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+  const tpc=A.filter(a=>a.r.n).map(a=>a.sv.t/a.r.n), mpc=A.filter(a=>a.sv.m!=null&&a.r.n).map(a=>a.sv.m/a.r.n), epc=A.filter(a=>a.sv.m!=null&&a.r.n).map(a=>(a.sv.t-a.sv.m)/a.r.n);
+  const tile=(l,v,sub)=>`<div class="mtile"><div class="l">${l}</div><div class="v">${v}</div>${sub?`<div class="sub">${sub}</div>`:""}</div>`;
+  let html=`<section class="panel"><div class="mtiles">
+    ${tile("Podejścia", A.length, `z wynikiem ${known.length}`)}
+    ${tile("Najlepszy wynik", best?esc(mbldStr(best.sv)):"–", best?fmtDate(best.sv.d).slice(0,10):"")}
+    ${tile("Udane podejścia", known.length?Math.round(100*succ.length/known.length)+"%":"–", `${succ.length}/${known.length}`)}
+    ${tile("Śr. punkty", known.length?(avg(known.map(a=>a.r.pts))).toFixed(2):"–", `mediana ${known.length?[...known.map(a=>a.r.pts)].sort((a,b)=>a-b)[Math.floor((known.length-1)/2)]:"–"}`)}
+    ${tile("Skuteczność kostek", cubes?Math.round(100*ok/cubes)+"%":"–", `${ok}/${cubes} kostek`)}
+    ${tile("Czas / kostkę", fmt(avg(tpc)), mpc.length?`memo ${fmt(avg(mpc))} · wyk. ${fmt(avg(epc))}`:"bez podziału memo")}
+  </div></section>`;
+  html += `<div class="grid2"><div class="panel"><h3 class="h3">Punkty w kolejnych podejściach</h3>${lineChart(known.map(a=>({y:a.r.pts, bad:a.r.dnf, t:`${fmtDate(a.sv.d).slice(0,10)} · ${mbldStr(a.sv)}`})), {f:v=>v.toFixed(0), color:"var(--s3)"})}</div>
+    <div class="panel"><h3 class="h3">Czas na kostkę</h3>${lineChart(A.filter(a=>a.r.n).map(a=>({y:a.sv.t/a.r.n, bad:a.r.dnf, t:`${fmtDate(a.sv.d).slice(0,10)} · ${mbldStr(a.sv)}`})), {f:v=>fmt(v,{noCs:true}), color:"var(--s1)"})}</div></div>`;
+  // pozycja kostki i cechy nieułożonych
+  const marked=A.filter(a=>Array.isArray(a.sv.fail) && (a.sv.s||[]).length && a.r.known);
+  if(marked.length){
+    const maxN=Math.max(...marked.map(a=>a.sv.s.length)), pos=Array.from({length:maxN},()=>({n:0,f:0}));
+    const cubesF=[], cubesOk=[];
+    for(const a of marked){ const fs=new Set(a.sv.fail); a.sv.s.forEach((s,i)=>{ pos[i].n++; if(fs.has(i)) pos[i].f++; const f=featOf(s); if(f&&f.ok) (fs.has(i)?cubesF:cubesOk).push(f); }); }
+    const mx=Math.max(...pos.map(p=>p.n?p.f/p.n:0), 0.01);
+    html += `<div class="panel"><h3 class="h3">Nieułożone kostki wg pozycji w zestawie</h3><p class="note" style="margin:-4px 0 6px">${marked.length} podejść z oznaczonymi kostkami. Wysokość = odsetek podejść, w których kostka z tej pozycji nie wyszła (pozycja = numer scrambla; zwykle też kolejność memo).</p>
+      <div class="posbars">${pos.map((p,i)=>`<div class="pb" title="kostka ${i+1}: ${p.f}/${p.n} nieułożonych"><i style="height:${p.n?Math.max(2,100*(p.f/p.n)/mx):0}%"></i><span>${i+1}</span></div>`).join("")}</div></div>`;
+    const feats=[["algorithms","Algorytmy"],["edge_targets","Targety krawędzi"],["corner_targets","Targety rogów"],["flips","Flipy"],["twists","Twisty"],["parity","Parity"],["edge_breaks","Cycle breaki kr."],["corner_breaks","Cycle breaki rogów"],["ltct","LTCT"]];
+    const m=(arr,k)=>arr.length?arr.reduce((s,f)=>s+(+f[k]||0),0)/arr.length:null;
+    html += `<div class="grid2"><div class="panel"><h3 class="h3">Cechy kostek: nieułożone vs ułożone</h3><table><thead><tr><th>Cecha</th><th class="num">nieułożone (${cubesF.length})</th><th class="num">ułożone (${cubesOk.length})</th><th class="num">różnica</th></tr></thead><tbody>
+      ${feats.map(([k,l])=>{ const a=m(cubesF,k), b=m(cubesOk,k); const dd=a!=null&&b!=null?a-b:null; const fmtV=v=>v==null?"–":(k==="parity"||k==="ltct")?Math.round(v*100)+"%":v.toFixed(2);
+        return `<tr><td>${l}</td><td class="num">${fmtV(a)}</td><td class="num">${fmtV(b)}</td><td class="num"><span class="delta ${dd>0?"bad":dd<0?"good":""}">${dd==null?"–":(k==="parity"||k==="ltct")?(dd>0?"+":"")+Math.round(dd*100)+" p.p.":(dd>0?"+":"")+dd.toFixed(2)}</span></td></tr>`; }).join("")}
+      </tbody></table><p class="note">Czerwona różnica = nieułożone kostki miały średnio więcej danej cechy. Mało oznaczonych podejść = wyniki orientacyjne.</p></div>`;
+    // pary liter w nieułożonych
+    const cnt=new Map(); const add=(f,isF)=>{ const g=uf(f); for(const p of [...g.edge_pairs.map(x=>"K "+x), ...g.corner_pairs.map(x=>"R "+x)]){ const c=cnt.get(p)||{n:0,f:0}; c.n++; if(isF) c.f++; cnt.set(p,c); } };
+    cubesF.forEach(f=>add(f,true)); cubesOk.forEach(f=>add(f,false));
+    const base=cubesF.length/Math.max(1,cubesF.length+cubesOk.length);
+    const top=[...cnt.entries()].filter(([,c])=>c.f>0).sort((a,b)=>(b[1].f/b[1].n - a[1].f/a[1].n) || b[1].f-a[1].f).slice(0,30);
+    html += `<div class="panel"><h3 class="h3">Pary w nieułożonych kostkach</h3><p class="note" style="margin:-4px 0 6px">Odsetek kostek z daną parą, które nie wyszły (średnio: ${Math.round(base*100)}%). K = krawędzie, R = rogi.</p>
+      <div class="scroll" style="max-height:340px;overflow-y:auto"><table><thead><tr><th>Para</th><th class="num">nieułożone</th><th class="num">wystąpień</th><th class="num">odsetek</th></tr></thead><tbody>
+      ${top.map(([p,c])=>`<tr><td><code class="pc ${c.f/c.n>base?"weak":""}">${esc(p)}</code></td><td class="num">${c.f}</td><td class="num">${c.n}</td><td class="num">${Math.round(100*c.f/c.n)}%</td></tr>`).join("")}
+      </tbody></table></div></div></div>`;
+  } else html += `<div class="panel muted small">Oznaczaj kostki, które nie wyszły (w oknie wyniku po podejściu albo w szczegółach podejścia), żeby zobaczyć analizę wg pozycji kostki i cech scrambli.</div>`;
+  // tabela podejść
+  html += `<div class="panel"><h3 class="h3">Podejścia</h3><div class="scroll"><table><thead><tr><th>Data</th><th>Sesja</th><th class="num">Wynik</th><th class="num">Punkty</th><th class="num">Czas/kostkę</th><th class="num">Memo</th><th class="num">Wykonanie</th><th>Komentarz</th></tr></thead><tbody>
+    ${A.slice().reverse().map(a=>`<tr class="click" data-sid="${a.sess.id}" data-id="${a.sv.id}"><td>${fmtDate(a.sv.d).slice(0,16)}</td><td class="small">${esc(a.sess.name)}</td><td class="num ${a.r.dnf?"warn":""}">${esc(mbldStr(a.sv))}</td><td class="num">${a.r.known?a.r.pts:"–"}</td>
+      <td class="num">${a.r.n?fmt(a.sv.t/a.r.n):"–"}</td><td class="num">${a.sv.m!=null?fmt(a.sv.m):"–"}</td><td class="num">${a.sv.m!=null?fmt(a.sv.t-a.sv.m):"–"}</td><td class="small muted">${esc(a.sv.c||"")}</td></tr>`).join("")}
+    </tbody></table></div></div>`;
+  body.innerHTML=html;
+  body.querySelectorAll("tr[data-id]").forEach(tr=>tr.onclick=()=>{ const s=DB.sessions.find(x=>x.id===tr.dataset.sid); const sv=s&&s.solves.find(x=>x.id===tr.dataset.id); if(sv) openSolve(s, sv); });
+}
+
+/* ===================== scrambler (filtry) ===================== */
+const FILTERS_EDGE = [
+  {id:"edges", label:"Targety", min:0, max:14}, {id:"flips", label:"Flipy", min:0, max:11},
+  {id:"breaks_e", label:"Cycle breaki", min:0, max:6}, {id:"solved_e", label:"Ułożone", min:0, max:11}];
+const FILTERS_CORNER = [
+  {id:"corners", label:"Targety", min:0, max:12}, {id:"twists", label:"Twisty", min:0, max:7},
+  {id:"breaks_c", label:"Cycle breaki", min:0, max:6}, {id:"solved_c", label:"Ułożone", min:0, max:8},
+  {id:"buf_alg_ufr", label:"Algi UFR", min:0, max:7}, {id:"buf_alg_ufl", label:"Algi UFL", min:0, max:7},
+  {id:"buf_alg_ubr", label:"Algi UBR", min:0, max:7}, {id:"buf_alg_ubl", label:"Algi UBL", min:0, max:7}];
+const FILTERS = [...FILTERS_EDGE, ...FILTERS_CORNER];
+const ADV = [
+  {id:"flipped-e", k:"flipped_e", side:"e", label:"Flipnięte krawędzie", kind:"pos"},
+  {id:"solved-e", k:"solved_e", side:"e", label:"Ułożone krawędzie", kind:"pos"},
+  {id:"memo-e", k:"memo_e", side:"e", label:"Pary memo (krawędzie)", kind:"pairE"},
+  {id:"twisted-c", k:"twisted_c", side:"c", label:"Obrócone rogi", kind:"pos"},
+  {id:"solved-c", k:"solved_c", side:"c", label:"Ułożone rogi", kind:"pos"},
+  {id:"memo-c", k:"memo_c", side:"c", label:"Pary memo (rogi)", kind:"pairC"},
+  {id:"memo-ltct", k:"memo_ltct", side:"c", label:"LTCT (parity + twist)", kind:"ltct"}];
+const POS_OPTS = {"flipped-e":['UB','UL','UR','DF','DL','DB','DR','FR','FL','BR','BL'], "solved-e":['UB','UL','UR','DF','DL','DB','DR','FR','FL','BR','BL'],
+  "twisted-c":['UBR','UBL','UFL','DBR','DBL','DFL','DFR'], "solved-c":['UBR','UBL','UFL','DBR','DBL','DFL','DFR']};
+const SF = {flt:{}, parity:"any", float:"any", bufE:"any", bufC:"any", adv:{}, logic:{}, results:[], job:null};
+function sfReset(){ FILTERS.forEach(f=>SF.flt[f.id]={mode:"any", exact:"", min:"", max:""}); SF.parity="any"; SF.float="any"; SF.bufE="any"; SF.bufC="any"; ADV.forEach(a=>{ SF.adv[a.id]=[]; SF.logic[a.id]="or"; }); }
+sfReset();
+const letters = t => [...new Set(Object.values(state.scheme[t]))].sort();
+function advOptions(a){
+  if(a.kind==="pos") return POS_OPTS[a.id];
+  if(a.kind==="pairE"||a.kind==="pairC"){ const L=letters(a.kind==="pairE"?"e":"c"); const o=[]; for(const x of L) for(const y of L) if(x!==y) o.push(x+y); return o; }
+  const L=letters("c"); const o=[]; for(const x of L) for(const y of L) if(x!==y) o.push(x+y.toLowerCase()); return o;
+}
+function normTag(a, v){
+  v=v.trim(); if(!v) return null;
+  if(a.kind==="pos" || a.kind==="pairE" || a.kind==="pairC") v=v.toUpperCase();
+  else if(v.length===2) v=v[0].toUpperCase()+v[1].toLowerCase();
+  return advOptions(a).includes(v) ? v : null;
+}
+function seg(opts, val, on){ return `<span class="seg">${opts.map(([l,v])=>`<button data-v='${JSON.stringify(v)}' class="${JSON.stringify(v)===JSON.stringify(val)?"on":""}">${l}</button>`).join("")}</span>`; }
+function renderFilters(){
+  const fr = f => { const s=SF.flt[f.id];
+    return `<div class="frow" data-f="${f.id}"><div class="ftop"><label>${f.label}</label>${seg([["dow.","any"],["=","exact"],["od–do","range"]], s.mode)}</div>
+      ${s.mode==="exact"?`<div class="fin one"><input type="number" min="${f.min}" max="${f.max}" data-k="exact" value="${s.exact}" placeholder="dokładnie"></div>`:s.mode==="range"?`<div class="fin"><input type="number" min="${f.min}" max="${f.max}" data-k="min" value="${s.min}" placeholder="min"><input type="number" min="${f.min}" max="${f.max}" data-k="max" value="${s.max}" placeholder="maks"></div>`:""}</div>`; };
+  $("fEdge").innerHTML = FILTERS_EDGE.map(fr).join("");
+  $("fCorner").innerHTML = FILTERS_CORNER.map(fr).join("");
+  $("fOther").innerHTML = `<div class="frow" data-o="parity"><div class="ftop"><label>Parity</label>${seg([["dow.","any"],["nie",false],["tak",true]], SF.parity)}</div></div>
+    <div class="frow" data-o="float"><div class="ftop"><label>Float bufora rogów</label>${seg([["dow.","any"],["nie",false],["UFL","UFL"],["UBR","UBR"],["UBL","UBL"]], SF.float)}</div></div>
+    <div class="frow" data-o="bufE"><div class="ftop"><label>UF ułożony (bufor krawędzi)</label>${seg([["dow.","any"],["tak",true],["nie",false]], SF.bufE)}</div></div>
+    <div class="frow" data-o="bufC"><div class="ftop"><label>UFR ułożony (bufor rogów)</label>${seg([["dow.","any"],["tak",true],["nie",false]], SF.bufC)}</div></div>`;
+  const advHtml = a => `<div class="advrow" data-a="${a.id}"><div class="ftop"><span>${a.label}</span><span style="display:flex;gap:4px;align-items:center">${seg([["OR","or"],["AND","and"]], SF.logic[a.id])}<button class="linkbtn" data-imp title="Wczytaj z .txt">📂</button></span></div>
+    <div class="tagbox">${SF.adv[a.id].map(v=>`<span class="tagi">${esc(v)}<button data-rm="${esc(v)}">×</button></span>`).join("")}<input type="text" list="dl-${a.id}" placeholder="${a.kind==="pos"?"np. UB":a.kind==="ltct"?"np. Az":"np. AB"}"></div>
+    <datalist id="dl-${a.id}">${advOptions(a).slice(0,600).map(o=>`<option value="${esc(o)}">`).join("")}</datalist></div>`;
+  $("advEdge").innerHTML = ADV.filter(a=>a.side==="e").map(advHtml).join("");
+  $("advCorner").innerHTML = ADV.filter(a=>a.side==="c").map(advHtml).join("");
+  validateFilters();
+}
+function bindFilters(){
+  const onSeg = (root, fn) => root.addEventListener("click", e=>{ const b=e.target.closest(".seg button"); if(!b) return; fn(b, JSON.parse(b.dataset.v)); });
+  onSeg($("fEdge"), (b,v)=>{ SF.flt[b.closest("[data-f]").dataset.f].mode=v; renderFilters(); });
+  onSeg($("fCorner"), (b,v)=>{ SF.flt[b.closest("[data-f]").dataset.f].mode=v; renderFilters(); });
+  onSeg($("fOther"), (b,v)=>{ SF[b.closest("[data-o]").dataset.o]=v; renderFilters(); });
+  for(const id of ["fEdge","fCorner"]) $(id).addEventListener("input", e=>{ const i=e.target; if(!i.dataset.k) return; SF.flt[i.closest("[data-f]").dataset.f][i.dataset.k] = i.value===""?"":+i.value; validateFilters(); });
+  for(const id of ["advEdge","advCorner"]){
+    const root=$(id);
+    onSeg(root, (b,v)=>{ SF.logic[b.closest("[data-a]").dataset.a]=v; renderFilters(); });
+    root.addEventListener("click", e=>{ const rm=e.target.closest("[data-rm]"); if(rm){ const a=rm.closest("[data-a]").dataset.a; SF.adv[a]=SF.adv[a].filter(x=>x!==rm.dataset.rm); renderFilters(); return; }
+      const im=e.target.closest("[data-imp]"); if(im){ tagImportTarget=im.closest("[data-a]").dataset.a; $("tagFile").value=""; $("tagFile").click(); return; }
+      const box=e.target.closest(".tagbox"); if(box) box.querySelector("input").focus(); });
+    const addFrom = inp => { const id2=inp.closest("[data-a]").dataset.a, a=ADV.find(x=>x.id===id2); const vals=inp.value.split(/[\s,;]+/).filter(Boolean); let bad=0;
+      for(const raw of vals){ const v=normTag(a, raw); if(!v){ bad++; continue; } if(!SF.adv[id2].includes(v)) SF.adv[id2].push(v); }
+      if(bad) toast(`Pominięto ${bad} nieznanych wartości`); renderFilters(); const n=$(id).querySelector(`[data-a="${id2}"] input`); n && n.focus(); };
+    root.addEventListener("keydown", e=>{ if(e.target.tagName!=="INPUT") return; if(e.key==="Enter"){ e.preventDefault(); addFrom(e.target); }
+      else if(e.key==="Backspace" && !e.target.value){ const a=e.target.closest("[data-a]").dataset.a; SF.adv[a].pop(); renderFilters(); const n=$(id).querySelector(`[data-a="${a}"] input`); n && n.focus(); } });
+    root.addEventListener("change", e=>{ if(e.target.tagName==="INPUT" && e.target.value && normTag(ADV.find(x=>x.id===e.target.closest("[data-a]").dataset.a), e.target.value)) addFrom(e.target); });
+  }
+}
+let tagImportTarget=null;
+function filtersToSpec(){
+  const filters={};
+  for(const f of FILTERS){ const s=SF.flt[f.id];
+    if(s.mode==="any") filters[f.id]=null;
+    else if(s.mode==="exact") filters[f.id]= s.exact===""?null:{exact:+s.exact};
+    else filters[f.id]={min: s.min===""?null:+s.min, max: s.max===""?null:+s.max}; }
+  // litery użytkownika -> wewnętrzny schemat silnika
+  const m = schemeMaps(state.scheme, INTERNAL_SCHEME);
+  const tr = (a, v) => a.kind==="pairE" ? [...v].map(m.e).join("") : a.kind==="pairC" ? [...v].map(m.c).join("") : a.kind==="ltct" ? m.c(v[0]) + m.c(v[1].toUpperCase()).toLowerCase() : v;
+  const adv={};
+  for(const a of ADV){ adv[a.k]=SF.adv[a.id].map(v=>tr(a,v)); adv[a.k+"_logic"]=SF.logic[a.id]; }
+  adv.buffer_edge = SF.bufE==="any"?null:SF.bufE; adv.buffer_corner = SF.bufC==="any"?null:SF.bufC;
+  return {filters, parity: SF.parity==="any"?null:SF.parity, float: SF.float==="any"?null:SF.float, adv};
+}
+function getConflict(){
+  const cs=SF.flt.corners; let ex=null, lo=null, hi=null;
+  if(cs.mode==="exact" && cs.exact!=="") ex=+cs.exact;
+  if(cs.mode==="range"){ if(cs.min!=="") lo=+cs.min; if(cs.max!=="") hi=+cs.max; }
+  if(SF.parity===true){ if(ex!==null && ex%2===0) return `Parity = tak wymaga nieparzystej liczby targetów rogów, a ustawiono ${ex}.`;
+    if(lo!==null && hi!==null && lo===hi && lo%2===0) return `Parity = tak wymaga nieparzystej liczby targetów rogów.`; if(hi===0) return "Parity = tak: targety rogów nie mogą być 0."; }
+  if(SF.parity===false){ if(ex!==null && ex%2===1) return `Parity = nie wymaga parzystej liczby targetów rogów, a ustawiono ${ex}.`;
+    if(lo!==null && hi!==null && lo===hi && lo%2===1) return `Parity = nie wymaga parzystej liczby targetów rogów.`; }
+  return null;
+}
+function validateFilters(){ const c=getConflict(); $("fConflict").textContent = c ? "⚠ "+c : ""; $("sGo").disabled=!!c; $("sUse").disabled=!!c; }
+function collectPreset(name){ // zgodny z presetami BLD Scramble Generatora
+  const filters={}; FILTERS.forEach(f=>{ filters[f.id]={...SF.flt[f.id]}; });
+  const adv={}; ADV.forEach(a=>adv[a.id]=[...SF.adv[a.id]]);
+  return {name, filters, parity:SF.parity, nScrambles:$("sN").value, adv, logic:{...SF.logic}, advOpen:$("advBox").open, bufferEdge:SF.bufE, bufferCorner:SF.bufC, floatFilter:SF.float, scheme: state.scheme};
+}
+function applyPreset(d){
+  sfReset();
+  for(const f of FILTERS){ const s=(d.filters||{})[f.id]; if(s) SF.flt[f.id]={mode:s.mode||"any", exact:s.exact??"", min:s.min??"", max:s.max??""}; }
+  SF.parity = d.parity ?? "any"; SF.float = d.floatFilter ?? "any"; SF.bufE = d.bufferEdge ?? "any"; SF.bufC = d.bufferCorner ?? "any";
+  for(const a of ADV){ const vals=(d.adv||{})[a.id]||[]; SF.adv[a.id]=vals.map(v=>normTag(a,String(v))).filter(Boolean); if(d.logic && d.logic[a.id]) SF.logic[a.id]=d.logic[a.id]; }
+  if(d.nScrambles) $("sN").value=d.nScrambles;
+  if(d.advOpen) $("advBox").open=true;
+  renderFilters();
+}
+function scrCard(it, i){
+  const x=it.x, g=uf(featOf(it.scramble));
+  const tags = x ? [`K: ${x.edges}`, `R: ${x.corners}`, `flip ${x.flips} / twist ${x.twists}`, `cb ${x.breaks_e}/${x.breaks_c}`, `ułożone ${x.solved_e}/${x.solved_c}`, x.parity?"parity":"bez parity"] : [];
+  if(x && x.corner_floated) tags.push("float "+x.corner_float_buffers.join("+"));
+  let ltct=""; if(x && x.ltct.length){ const m=schemeMaps(INTERNAL_SCHEME, state.scheme); ltct = x.ltct.map(c=>m.c(c[0])+m.c(c[1].toUpperCase()).toLowerCase()).join(" "); tags.push("LTCT "+ltct); }
+  return `<div class="scard"><div><div class="s">${i+1}. ${esc(it.scramble)}</div><div class="meta">${tags.map(t=>`<span class="tag">${esc(t)}</span>`).join("")}</div>${bufPanel(x)}
+    ${g&&g.ok?`<div class="small muted" style="margin-top:4px">memo: ${esc(g.edge_pairs.join(" "))} <span class="muted">|</span> ${esc(g.corner_pairs.join(" "))}</div>`:""}</div>
+    <div><button data-copy="${i}">kopiuj</button></div></div>`;
+}
+function bufPanel(x){
+  if(!x || !x.buf_info) return "";
+  const m=schemeMaps(INTERNAL_SCHEME, state.scheme);
+  const EXP={UFL:"G",UBR:"A",UBL:"D",UB:"A",UR:"G",UL:"E"};
+  const sec = (label, items, t) => { if(!items.length) return "";
+    return `<div class="bl">${label}</div>` + items.map(sc=>{ const L=sc.letters||[], lets=L.map(c=>m[t](c)).join(""), algs=L.length?Math.floor((L.length+1)/2):0;
+      const correct = !sc.closing || (EXP[sc.buffer] && sc.closing===EXP[sc.buffer]);
+      return `<div>${sc.buffer} ${sc.status==="ulozony"?"<span class='ok'>ułożony</span>":sc.status==="zajety"?"<span class='no'>zajęty</span>":""} ${lets?`<span class="${correct?"ok":"no"}">${esc(lets)}</span> (${algs})`:""}${sc.closing?` <span class="muted">(${esc(m[t](sc.closing))})</span>`:""}</div>`; }).join(""); };
+  const h = sec("Rogi", x.buf_info.corners||[], "c") + sec("Krawędzie", x.buf_info.edges||[], "e");
+  return h ? `<div class="bufp">${h}</div>` : "";
+}
+function runScrList(){
+  if(SF.job){ cancelJob(SF.job); SF.job=null; }
+  const n=Math.max(1,Math.min(500, +$("sN").value||10)), spec=filtersToSpec(), active=BLD.specActive(spec);
+  SF.results=[]; $("sRes").innerHTML=""; $("sBar").classList.remove("hidden"); $("sBar").firstElementChild.style.width="0%";
+  ["sCopy","sTxt","sTrain"].forEach(id=>$(id).classList.add("hidden")); $("sCancel").classList.remove("hidden");
+  const t0=Date.now();
+  const upd = job => { $("sCount").textContent = `${SF.results.length}/${n} scrambli · sprawdzono ${job.tries.toLocaleString("pl-PL")} stanów${active&&job.tries?` · trafienia ${(100*SF.results.length/job.tries).toFixed(2)}%`:""}`; $("sBar").firstElementChild.style.width=Math.round(100*SF.results.length/n)+"%"; };
+  SF.job = genJob({count:n, spec: active?spec:null, rot:$("sRot").checked, withInfo:true, maxTries: Math.max(200000, n*50000),
+    onItems: (items, job) => { for(const it of items){ SF.results.push(it); $("sRes").insertAdjacentHTML("beforeend", scrCard(it, SF.results.length-1)); } upd(job); },
+    onProgress: upd,
+    onDone: job => { SF.job=null; upd(job); $("sCancel").classList.add("hidden"); if(SF.results.length) ["sCopy","sTxt","sTrain"].forEach(id=>$(id).classList.remove("hidden"));
+      $("sCount").textContent += ` · ${((Date.now()-t0)/1000).toFixed(1)} s` + (SF.results.length<n?" · limit prób — złagodź filtry":""); $("sBar").classList.add("hidden"); }});
+  if(!G.ready) $("sCount").textContent="Ładowanie generatora…";
+}
+function renderScrUseNote(){
+  const on=filterActive();
+  $("sUse").textContent = on ? "Wyłącz filtr w timerze" : "Użyj filtra w timerze";
+  $("sUse").classList.toggle("primary", on);
+  $("sUseNote").textContent = on ? "Filtr jest aktywny w timerze (3BLD i MBLD): każdy kolejny scramble spełnia filtry zapisane w chwili włączenia. Żeby zmienić filtr, wyłącz i włącz go ponownie." : "";
+}
+
+/* ===================== widoki ===================== */
+function showView(v){
+  VIEW=v;
+  document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("on", b.dataset.view===v));
+  for(const id of ["timer","ana","scr","set"]) $("view-"+id).classList.toggle("hidden", id!==v);
+  if(v==="ana"){ const c=cur(); $("anaSwitchNote").textContent = `bieżąca sesja: ${c.name} (${EV[c.event]})`; refreshAna(); }
+  if(v==="timer") renderAllTimer();
+  if(v==="scr"){ renderFilters(); renderScrUseNote(); }
+  if(v==="set"){ renderSettings(); renderDeepStats(); }
+}
+function applyLook(){
+  const r=document.documentElement.style;
+  const set=(k,v)=>{ if(v) r.setProperty(k,v); else r.removeProperty(k); };
+  set("--ui-font", SET.uiFont); set("--timer-font", SET.timerFont); set("--timer-size", SET.timerSize); set("--scr-font", SET.scrFont); set("--scr-size", SET.scrSize);
+}
+function renderSettings(){
+  $("setTheme").value=document.documentElement.dataset.theme||"dim"; $("setAskMemo").checked=!!SET.askMemo;
+  $("setUiFont").value=SET.uiFont; $("setTimerFont").value=SET.timerFont; $("setTimerSize").value=SET.timerSize; $("setScrFont").value=SET.scrFont; $("setScrSize").value=SET.scrSize;
+  $("setHold").value=SET.hold; $("setUpdate").value=SET.update; $("setSplit").value=SET.split?"1":"0"; $("setHide").value=SET.hideUi?"1":"0"; $("setRot").value=SET.rot?"1":"0"; $("setReveal").value=SET.reveal?"1":"0"; $("setPostDlg").value=SET.postDlg?"1":"0"; $("setShowNet").value=SET.showNet?"1":"0"; $("setShowHist").value=SET.showHist?"1":"0";
+}
+function bindSettings(){
+  const on=(id,fn)=>$(id).addEventListener("change", ()=>{ fn($(id).value); saveSet(); });
+  on("setHold", v=>SET.hold=Math.max(0,Math.min(2,+v||0)));
+  on("setUpdate", v=>SET.update=v);
+  on("setSplit", v=>SET.split=v==="1");
+  on("setHide", v=>SET.hideUi=v==="1");
+  on("setRot", v=>{ SET.rot=v==="1"; $("sRot").checked=SET.rot; TS.pool=[]; refill(); });
+  on("setReveal", v=>{ SET.reveal=v==="1"; renderLast(); });
+  on("setPostDlg", v=>SET.postDlg=v==="1");
+  on("setShowNet", v=>{ SET.showNet=v==="1"; applyWidgets(); }); on("setShowHist", v=>{ SET.showHist=v==="1"; applyWidgets(); });
+  $("tWidgets").addEventListener("click", e=>{ const b=e.target.closest("[data-wx]"); if(!b) return; SET[b.dataset.wx]=false; saveSet(); applyWidgets(); toast("Ukryto — przywrócisz w Ustawieniach → Timer"); });
+  applyWidgets();
+  on("setUiFont", v=>{ SET.uiFont=v; applyLook(); }); on("setTimerFont", v=>{ SET.timerFont=v; applyLook(); }); on("setTimerSize", v=>{ SET.timerSize=v; applyLook(); });
+  on("setScrFont", v=>{ SET.scrFont=v; applyLook(); }); on("setScrSize", v=>{ SET.scrSize=v; applyLook(); });
+  $("setAskMemo").addEventListener("change", ()=>{ SET.askMemo=$("setAskMemo").checked; saveSet(); });
+  $("setTheme").addEventListener("change", ()=>{ const th=$("theme"); th.value=$("setTheme").value; th.dispatchEvent(new Event("change")); });
+  $("theme").addEventListener("change", ()=>{ $("setTheme").value=$("theme").value; });
+  $("setSub").onclick=e=>{ const b=e.target.closest("button[data-sp]"); if(!b) return; document.querySelectorAll("#setSub button").forEach(x=>x.classList.toggle("on", x===b));
+    $("sp-gen").classList.toggle("hidden", b.dataset.sp!=="gen"); $("sp-deep").classList.toggle("hidden", b.dataset.sp!=="deep"); if(b.dataset.sp==="deep") renderDeepStats(); };
+  $("dImport").onclick=()=>{ $("impFile").value=""; $("impFile").click(); };
+  $("impFile").onchange=()=>{ const f=[...$("impFile").files]; if(f.length) importFiles(f); };
+  $("dExportCs").onclick=()=>download(`bld_timer_cstimer_${stamp()}.txt`, exportCs(DB.sessions));
+  $("dExportJson").onclick=()=>download(`bld_timer_kopia_${stamp()}.json`, exportOwn(DB.sessions), "application/json");
+  $("dClear").onclick=()=>{ if(!confirm("Usunąć WSZYSTKIE sesje i ułożenia z tej przeglądarki? Tego nie da się cofnąć.")) return; if(!confirm("Na pewno? Najpierw zrób kopię (przyciski obok).")) return;
+    DB={v:1, sessions:[], cur:null}; DB.sessions.push(newSession("3BLD","333ni")); DB.sessions.push(newSession("MBLD","333mbf")); DB.cur=DB.sessions[0].id; saveDB(true); anaMark(); switchSession(DB.cur); toast("Dane usunięte"); };
+}
+
+/* ===================== start ===================== */
+async function boot(){
+  await loadAll();
+  await anaInit();
+  applyLook(); renderSettings(); bindSettings(); bindInput(); bindFilters();
+  if(SET.filterUi) try{ applyPreset(SET.filterUi); }catch(e){}
+  $("sRot").checked = SET.rot;
+  $("nav").onclick = e => { const b=e.target.closest("button[data-view]"); if(b) showView(b.dataset.view); };
+  document.querySelectorAll("[data-anatab]").forEach(b=>b.onclick=()=>setAnaTab(b.dataset.anatab));
+  ["mScope","mFrom","mTo"].forEach(id=>$(id).addEventListener("change", renderMbld));
+  $("anaScopeCur").onclick=()=>anaScope("cur"); $("anaScopeAll").onclick=()=>anaScope("all"); $("anaScopeTest").onclick=()=>anaScope("test");
+  $("anaImport").onclick=()=>{ $("impFile").value=""; $("impFile").click(); };
+  $("genTrain").onclick=()=>{ const list=gen.results.map(a=>a.scramble); if(!list.length) return; const d=$("genDlg"); d.close?d.close():d.removeAttribute("open"); startTraining(list, "segmenty "+gen.plan.map(p=>"S"+p.leaf.leaf).join("+")); };
+  // po zmianie schematu oznaczeń odśwież widoki timera i scramblera
+  $("schemeApply").addEventListener("click", ()=>setTimeout(()=>{ renderLast(); renderFilters(); }, 0));
+  // sesje
+  $("sessSel").onchange = e => { const v=e.target.value; if(v==="__new") createSession(cur().event); else switchSession(v); };
+  $("evBar").onclick = e => { const b=e.target.closest("button[data-ev]"); if(b && !b.disabled) switchEvent(b.dataset.ev); };
+  $("sessNew").onclick = () => createSession(isM(cur())?"333mbf":"333ni");
+  $("sessMore").onclick = () => { $("sessOpts").classList.toggle("hidden"); renderSessOpts(); };
+  $("sessRename").onclick = () => { const s=cur(), n=$("sessName").value.trim(); if(n){ s.name=n; saveDB(); anaMark(); renderSide(); toast("Zmieniono nazwę"); } };
+  $("sessDel").onclick = () => { const s=cur(); if(!confirm(`Usunąć sesję „${s.name}” (${s.solves.length} wyników)? Tego nie da się cofnąć.`)) return;
+    DB.sessions=DB.sessions.filter(x=>x!==s); if(!DB.sessions.length) DB.sessions.push(newSession("3BLD","333ni")); saveDB(); anaMark(); switchSession(DB.sessions[0].id); $("sessOpts").classList.add("hidden"); };
+  $("sessExport").onclick = () => { const s=cur(); download(`${s.name.replace(/[^\w\-]+/g,"_")}_${stamp()}.txt`, exportCs([s])); };
+  $("addManual").onclick = addManual;
+  // scramble
+  $("scrNext").onclick = () => nextScramble();
+  $("scrPrev").onclick = () => prevScramble();
+  $("scrEdit").onclick = editScramble;
+  $("scrCopy").onclick = async () => { if(TS.scr){ await copyText(TS.scr.s); toast("Skopiowano scramble"); } };
+  $("mbldN").addEventListener("change", ()=>{ const s=cur(); s.opts.n=Math.max(2,Math.min(100,Math.round(+$("mbldN").value||10))); saveDB(); newMbldSet(); });
+  $("mbldShow").onclick = showMbldList;
+  $("mbldPrint").onclick = () => { if(TS.mset) printList(TS.mset.list); };
+  $("mbldNew").onclick = () => { if(!TS.mset || confirm("Wygenerować nowy zestaw scrambli?")) newMbldSet(); };
+  // scrambler
+  $("sGo").onclick = runScrList;
+  $("sCancel").onclick = () => { cancelJob(SF.job); SF.job=null; $("sCancel").classList.add("hidden"); $("sBar").classList.add("hidden"); if(SF.results.length) ["sCopy","sTxt","sTrain"].forEach(id=>$(id).classList.remove("hidden")); };
+  $("sCopy").onclick = async () => { await copyText(SF.results.map(r=>r.scramble).join("\n")); toast("Skopiowano"); };
+  $("sTxt").onclick = () => download(`bld_scrambles_${stamp()}.txt`, SF.results.map(r=>r.scramble).join("\n")+"\n");
+  $("sTrain").onclick = () => startTraining(SF.results.map(r=>r.scramble), "lista ze Scramblera");
+  $("sRes").addEventListener("click", async e=>{ const b=e.target.closest("[data-copy]"); if(!b) return; await copyText(SF.results[+b.dataset.copy].scramble); b.textContent="✓"; setTimeout(()=>b.textContent="kopiuj",1200); });
+  $("sUse").onclick = () => { if(filterActive()){ SET.filterOn=false; } else { const spec=filtersToSpec(); if(!BLD.specActive(spec)){ toast("Najpierw ustaw jakiś filtr."); return; } SET.filterSpec=spec; SET.filterOn=true; SET.filterUi=collectPreset("timer"); }
+    saveSet(); TS.scr=null; TS.pool=[]; refill(); if(!isM(cur())) nextScramble(); else newMbldSet(); renderScrUseNote(); toast(SET.filterOn?"Filtr włączony w timerze":"Filtr w timerze wyłączony"); };
+  $("pReset").onclick = () => { sfReset(); renderFilters(); };
+  $("pSave").onclick = () => { const name=prompt("Nazwa presetu:", "preset"); if(name==null) return; download((name.replace(/[^a-z0-9_\-]/gi,"_")||"preset")+".json", JSON.stringify(collectPreset(name),null,2), "application/json"); };
+  $("pLoad").onclick = () => { $("presetFile").value=""; $("presetFile").click(); };
+  $("presetFile").onchange = async () => { const f=$("presetFile").files[0]; if(!f) return; try{ applyPreset(JSON.parse(await f.text())); toast("Wczytano preset "+f.name); }catch(e){ toast("Nieprawidłowy plik presetu"); } };
+  $("tagFile").onchange = async () => { const f=$("tagFile").files[0]; if(!f||!tagImportTarget) return; const a=ADV.find(x=>x.id===tagImportTarget); let add=0, bad=0;
+    for(const line of (await f.text()).split(/\r?\n/)){ const v=normTag(a, line); if(!line.trim()) continue; if(!v){ bad++; continue; } if(!SF.adv[a.id].includes(v)){ SF.adv[a.id].push(v); add++; } }
+    renderFilters(); toast(`Dodano ${add}${bad?`, pominięto ${bad} nieznanych`:""}`); };
+  startWorker();
+  renderAllTimer();
+  if(!isM(cur())) refill(); else newMbldSet();
+}
+window.BLDTimer = {get DB(){return DB;}, get SET(){return SET;}, TS, TM, G, featOf, fmt, importFiles, exportCs, exportOwn, anaSync, showView, startTraining, mbldRes};
+boot().catch(e=>{ console.error(e); alert("Błąd startu: "+e.message); });
+})();
