@@ -1087,12 +1087,14 @@ function renderMbld(){
 /* ===================== scrambler (filtry) ===================== */
 const FILTERS_EDGE = [
   {id:"edges", label:"Targety", min:0, max:14}, {id:"flips", label:"Flipy", min:0, max:11},
-  {id:"breaks_e", label:"Cycle breaki", min:0, max:6}, {id:"solved_e", label:"Ułożone", min:0, max:11}];
+  {id:"breaks_e", label:"Cycle breaki", min:0, max:6}, {id:"solved_e", label:"Ułożone", min:0, max:11},
+  {id:"buf_tgt_uf", label:"Targety UF", min:0, max:14}, {id:"buf_tgt_ub", label:"Targety UB", min:0, max:14},
+  {id:"buf_tgt_ur", label:"Targety UR", min:0, max:14}, {id:"buf_tgt_ul", label:"Targety UL", min:0, max:14}];
 const FILTERS_CORNER = [
   {id:"corners", label:"Targety", min:0, max:12}, {id:"twists", label:"Twisty", min:0, max:7},
   {id:"breaks_c", label:"Cycle breaki", min:0, max:6}, {id:"solved_c", label:"Ułożone", min:0, max:8},
-  {id:"buf_alg_ufr", label:"Algi UFR", min:0, max:7}, {id:"buf_alg_ufl", label:"Algi UFL", min:0, max:7},
-  {id:"buf_alg_ubr", label:"Algi UBR", min:0, max:7}, {id:"buf_alg_ubl", label:"Algi UBL", min:0, max:7}];
+  {id:"buf_tgt_ufr", label:"Targety UFR", min:0, max:12}, {id:"buf_tgt_ufl", label:"Targety UFL", min:0, max:12},
+  {id:"buf_tgt_ubr", label:"Targety UBR", min:0, max:12}, {id:"buf_tgt_ubl", label:"Targety UBL", min:0, max:12}];
 const FILTERS = [...FILTERS_EDGE, ...FILTERS_CORNER];
 const ADV = [
   {id:"flipped-e", k:"flipped_e", side:"e", label:"Flipnięte krawędzie", kind:"pos"},
@@ -1211,9 +1213,9 @@ function bufPanel(x){
   const m=schemeMaps(INTERNAL_SCHEME, state.scheme);
   const EXP={UFL:"G",UBR:"A",UBL:"D",UB:"A",UR:"G",UL:"E"};
   const sec = (label, items, t) => { if(!items.length) return "";
-    return `<div class="bl">${label}</div>` + items.map(sc=>{ const L=sc.letters||[], lets=L.map(c=>m[t](c)).join(""), algs=L.length?Math.floor((L.length+1)/2):0;
+    return `<div class="bl">${label}</div>` + items.map(sc=>{ const L=sc.letters||[], lets=L.map(c=>m[t](c)).join(""), tg=L.length;
       const correct = !sc.closing || (EXP[sc.buffer] && sc.closing===EXP[sc.buffer]);
-      return `<div>${sc.buffer} ${sc.status==="ulozony"?"<span class='ok'>ułożony</span>":sc.status==="zajety"?"<span class='no'>zajęty</span>":""} ${lets?`<span class="${correct?"ok":"no"}">${esc(lets)}</span> (${algs})`:""}${sc.closing?` <span class="muted">(${esc(m[t](sc.closing))})</span>`:""}</div>`; }).join(""); };
+      return `<div>${sc.buffer} ${sc.status==="ulozony"?"<span class='ok'>ułożony</span>":sc.status==="zajety"?"<span class='no'>zajęty</span>":""} ${lets?`<span class="${correct?"ok":"no"}">${esc(lets)}</span> <span title="liczba targetów z tego bufora">(${tg})</span>`:""}${sc.closing?` <span class="muted">(${esc(m[t](sc.closing))})</span>`:""}</div>`; }).join(""); };
   const h = sec("Rogi", x.buf_info.corners||[], "c") + sec("Krawędzie", x.buf_info.edges||[], "e");
   return h ? `<div class="bufp">${h}</div>` : "";
 }

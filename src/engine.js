@@ -356,11 +356,15 @@ var BLD = (function(){
     if(adv.buffer_edge!=null && !!adv.buffer_edge!==x.uf_solved) return null;
     if(adv.buffer_corner!=null && !!adv.buffer_corner!==x.ufr_solved) return null;
     let bi=null;
-    const needBuf = ['buf_alg_ufr','buf_alg_ufl','buf_alg_ubr','buf_alg_ubl'].some(k=>F[k]!=null);
+    const BT = {buf_tgt_ufr:['corners','UFR'], buf_tgt_ufl:['corners','UFL'], buf_tgt_ubr:['corners','UBR'], buf_tgt_ubl:['corners','UBL'],
+                buf_tgt_uf:['edges','UF'], buf_tgt_ub:['edges','UB'], buf_tgt_ur:['edges','UR'], buf_tgt_ul:['edges','UL']};
+    const needBuf = ['buf_alg_ufr','buf_alg_ufl','buf_alg_ubr','buf_alg_ubl', ...Object.keys(BT)].some(k=>F[k]!=null);
     if(needBuf || spec.withBufInfo){ try{ bi=bufferInfo(st, s.parity); }catch(e){ bi={corners:[],edges:[]}; } }
     if(needBuf){
       const ba = name => { for(const e of bi.corners) if(e.buffer===name) return Math.floor((e.letters.length+1)/2); return 0; };
-      if(!matchF(ba('UFR'), F.buf_alg_ufr) || !matchF(ba('UFL'), F.buf_alg_ufl) || !matchF(ba('UBR'), F.buf_alg_ubr) || !matchF(ba('UBL'), F.buf_alg_ubl)) return null;
+      if(!matchF(ba('UFR'), F.buf_alg_ufr) || !matchF(ba('UFL'), F.buf_alg_ufl) || !matchF(ba('UBR'), F.buf_alg_ubr) || !matchF(ba('UBL'), F.buf_alg_ubl)) return null;  // stare presety (algi)
+      const bt = (t, name) => { for(const e of bi[t]) if(e.buffer===name) return e.letters.length; return 0; };   // liczba targetów z danego bufora
+      for(const k in BT) if(F[k]!=null && !matchF(bt(BT[k][0], BT[k][1]), F[k])) return null;
     }
     delete x.s;
     x.buf_info = bi;
