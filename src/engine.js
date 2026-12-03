@@ -62,6 +62,65 @@ var BLD = (function(){
     return st;
   }
 
+  /* ===== float buforów: wspólne funkcje ===== */
+  const CORNER_ORDER = ['UFR','UFL','UBR','UBL'], EDGE_ORDER = ['UF','UB','UR','UL'];
+  const BUFFERS = new Set(['UF','UFR']);   // „ułożone” liczone jak dotąd bez głównych buforów
+  const OPTS = {swap:{UFR:'UR', UFL:'UL', UBR:'', UBL:''}};
+  function setOptions(o){ if(o && o.swap) OPTS.swap = Object.assign({}, OPTS.swap, o.swap); return OPTS; }
+  /** pozycja naklejki -> naklejka (klucz), która tam leży */
+  function homeMap(st, type){
+    const len = type==='c'?3:2, h={};
+    const BUF = type==='c' ? {bufferX:'UFR', buffer1:'FUR', buffer2:'RUF'} : {bufferX:'UF', buffer1:'FU'};
+    for(const k of KEYS){ if(k.length!==len) continue; const v=st[k]; h[k] = isBuf(v) ? BUF[v] : BY_LETTER[type][v]; }
+    return h;
+  }
+  /** memoswap: klocki A i B zamieniają się oznaczeniami (wszystkie kombinacje naklejek) */
+  function swapHome(h, A, B){
+    const a=GROUPS[A], b=GROUPS[B], m={}; a.forEach((k,i)=>{ m[k]=b[i]; m[b[i]]=k; });
+    const o={}; for(const p in h) o[p] = m[h[p]] || h[p]; return o;
+  }
+  const letterOf = k => SOLVED[k];
+  /* naklejki klocka w kolejności zgodnej z ruchem wskazówek zegara, zaczynając od danej naklejki (do śledzenia orientacji bufora) */
+  let CW_=null;
+  function cw(k){
+    if(!CW_){ CW_={};
+      for(const pos of CORNER_POS){ const lf=pos.map(i=>FACE_AT[i]), ks=lf.map(f=>keyOf(f,lf)); ks.forEach((x,i)=>{ CW_[x]=[0,1,2].map(o=>ks[(i+o)%3]); }); }
+      for(const x of KEYS) if(x.length===2) CW_[x]=[x, x[1]+x[0]]; }
+    return CW_[k];
+  }
+  function memoType(home, type, order, track){
+    const len = type==='c'?3:2, groups = GROUP_KEYS.filter(g=>g.length===len);
+    const solvedG = g => GROUPS[g].every(p=>home[p]===p);
+    const twistedG = g => !solvedG(g) && GROUPS[g].every(p=>GROUP_OF[home[p]]===g);
+    const done = new Set(), letters=[], segs=[], used=[];
+    let breaks=0, floats=0, fb=null, bi=0, cb=order[0], seg=null, cnt=0;
+    const push = s => { letters.push(letterOf(s)); seg.letters.push(letterOf(s)); cnt++; done.add(GROUP_OF[s]); };
+    const remaining = () => groups.some(g=>g!==cb && !done.has(g) && !solvedG(g) && !twistedG(g));
+    const freeTarget = () => groups.find(g=>g!==cb && !done.has(g) && !solvedG(g) && !twistedG(g)) || null;
+    const start = () => { seg={buffer:cb, letters:[], solved:solvedG(cb), twisted:twistedG(cb), parity:false}; segs.push(seg); used.push(cb); cnt=0; };
+    const walkMain = () => { let p=cb, guard=0; while(guard++<60){ const s=home[p]; if(GROUP_OF[s]===cb) return s; push(s); p=s; } return cb; };
+    start();
+    let sEnd = walkMain(), guard=0;
+    while(guard++<100){
+      if(!remaining()) break;
+      if(sEnd===cb && cnt%2===0){
+        let ni=-1; for(let i=bi+1;i<order.length;i++){ if(!done.has(order[i])){ ni=i; break; } }
+        if(ni>=0){
+          if(cnt>0 || segs.length===1) floats++;      // przejście przez kolejny ułożony bufor nie jest osobnym floatem
+          done.add(cb); bi=ni; cb=order[ni]; start(); sEnd=walkMain(); continue;
+        }
+      }
+      const t = freeTarget(); if(!t) break;
+      if(fb===null) fb=letters.length; breaks++;
+      push(t); let p=t, g2=0, close=null;
+      while(g2++<60){ const s=home[p]; push(s); if(GROUP_OF[s]===t){ close=s; break; } p=s; }
+      // bufor dostaje naklejkę z pozycji zamykającej -> orientacja bufora może się zmienić
+      if(close){ const k=cw(t).indexOf(close); if(k>0) sEnd = cw(sEnd)[k]; }
+    }
+    seg.parity = cnt%2===1;
+    return {letters, segs, used, breaks, floats, fb};
+  }
+
   class Solve {
     constructor(stickers, opts){
       opts = opts||{};
@@ -70,7 +129,7 @@ var BLD = (function(){
       this.scrambled = Object.assign({}, stickers);
       this._fb_c = null; this._fb_e = null;
       this.findSolved(); this.findFlips();
-      if(!opts.noMemo){ if(this.float) this.memoFloat(); else this.memo(); }
+      if(!opts.noMemo) this.memo();
     }
     findSolved(){
       this.solved_edges=0; this.solved_corners=0; this.solved_groups=[];
@@ -112,101 +171,40 @@ var BLD = (function(){
       }
       return r;
     }
-    _edges(memoed){
-      const cyc=['UF']; let pob='';
-      for(let i=0;i<cyc.length;i++){
-        const cur=cyc[i]; let ts=this.scrambled[cur];
-        if(isBuf(ts) || this.returnGroup(cur)===pob){
-          const t=this.findFreeTarget(memoed,'e'); if(t===null) break;
-          this.edge_breaks++; this.memorized_edges.push(SOLVED[t]); pob=t; this.memorized_edges.push(this.scrambled[t]);
-          ts=this.scrambled[t]; const [nt,grp]=this.returnTarget(ts,'e'); cyc.push(nt); memoed.push(grp); continue;
-        }
-        this.memorized_edges.push(ts); const [nt,grp]=this.returnTarget(ts,'e'); cyc.push(nt); memoed.push(grp);
-      }
+    /* ===== memo z floatem buforów (reguły zawodnika) =====
+       Kolejność buforów: rogi UFR→UFL→UBR→UBL, krawędzie UF→UB→UR→UL.
+       Float na kolejny bufor tylko gdy cykl wraca DOKŁADNIE na naklejkę bieżącego bufora po parzystej liczbie targetów
+       (ułożony bufor = cykl 0-elementowy) i zostały jeszcze nieułożone elementy (bez obróconych w miejscu).
+       Trafienie w klocek buforowy inną naklejką = zwykłe włamanie. Bufor obrócony w miejscu = trzeba zacząć z niego cykl. */
+    memo(){
+      this.corner_breaks=0; this.edge_breaks=0; this.corner_floats=0; this.edge_floats=0; this.parity=0;
+      const hc = homeMap(this.scrambled, 'c');
+      const C = memoType(hc, 'c', CORNER_ORDER, this.track);
+      this.memorized_corners = C.letters; this.corner_breaks=C.breaks; this.corner_floats=C.floats; this._fb_c=C.fb;
+      this.corner_segments=C.segs; this.corner_used=C.used;
+      this.corner_floated = C.floats>0; this.corner_float_buffers = C.segs.slice(1).filter(s=>!s.solved||s.letters.length).map(s=>s.buffer);
+      this.parity = C.letters.length%2 ? 1 : 0;
+      this.parity_buffer = this.parity ? C.segs[C.segs.length-1].buffer : '';
+      let he = homeMap(this.scrambled, 'e');
+      this.memoswap_pair = '';
+      if(this.parity){ const p = (OPTS.swap||{})[this.parity_buffer]; if(p && GROUPS[p] && p!=='UF'){ he = swapHome(he, 'UF', p); this.memoswap_pair = 'UF-'+p; } }
+      const E = memoType(he, 'e', EDGE_ORDER, this.track);
+      this.memorized_edges = E.letters; this.edge_breaks=E.breaks; this.edge_floats=E.floats; this._fb_e=E.fb;
+      this.edge_segments=E.segs; this.edge_used=E.used;
+      this.edge_floated = E.floats>0; this.edge_float_buffers = E.segs.slice(1).filter(s=>!s.solved||s.letters.length).map(s=>s.buffer);
       this.edge_memo_pairs = pairsOf(this.memorized_edges);
       this.corner_memo_pairs = pairsOf(this.memorized_corners);
-      const ep=this.edge_memo_pairs;
-      if(ep.includes('GG')||ep.includes('HH')){ this.edge_memo_pairs=ep.filter(x=>x!=='GG'&&x!=='HH'); this.solved_groups.push('UR'); this.solved_edges++; }
-      else if(ep.includes('GH')||ep.includes('HG')){ this.edge_memo_pairs=ep.filter(x=>x!=='GH'&&x!=='HG'); this.flipped_groups.push('UR'); this.flips++; }
       this.memorized_edges_str = this.edge_memo_pairs.join('');
-    }
-    memo(){
-      this.memorized_edges=[]; this.memorized_corners=[]; this.edge_breaks=0; this.corner_breaks=0; this.parity=0;
-      const memoed=[]; const cyc=['UFR']; let pob='';
-      for(let i=0;i<cyc.length;i++){
-        const cur=cyc[i]; let ts=this.scrambled[cur];
-        if(isBuf(ts) || this.returnGroup(cur)===pob){
-          const t=this.findFreeTarget(memoed,'c'); if(t===null) break;
-          this.corner_breaks++; this.memorized_corners.push(SOLVED[t]); pob=t; this.memorized_corners.push(this.scrambled[t]);
-          ts=this.scrambled[t]; const [nt,grp]=this.returnTarget(ts,'c'); cyc.push(nt); memoed.push(grp); continue;
-        }
-        this.memorized_corners.push(ts); const [nt,grp]=this.returnTarget(ts,'c'); cyc.push(nt); memoed.push(grp);
-      }
-      if(this.memorized_corners.length%2===1){ this.memoswap(); this.parity=1; }
-      this._edges(memoed);
-    }
-    memoFloat(){
-      this.memorized_edges=[]; this.memorized_corners=[]; this.edge_breaks=0; this.corner_breaks=0; this.parity=0;
-      this.corner_floated=false; this.corner_float_buffers=[];
-      const CB=['UFR','UFL','UBR','UBL'];
-      const fp=this.flipsPerms();
-      const gSolved = g => GROUPS[g].every(p=>this.scrambled[p]===SOLVED[p]);
-      const gFlipped = g => perms(g).some(p=>fp.has(p));
-      const nextBuf = (from, memoed) => { for(let i=from+1;i<CB.length;i++){ const b=CB[i]; if(!gSolved(b) && !memoed.includes(b)) return [b,i]; } return [null,null]; };
-      const memoed=[]; let bufIdx=0;
-      if(gSolved('UFR')){ const [nb,ni]=nextBuf(0,[]); if(nb!==null) bufIdx=ni; }
-      let curBuf=CB[bufIdx], pob=curBuf, cnt=0, direct=true, steps=0, curPos=null;
-      const cyc=['UFR'];
-      const breakTo = () => { // klasyczne włamanie; zwraca false gdy brak celu
-        const t=this.findFreeTarget(memoed,'c'); if(t===null) return false;
-        this.corner_breaks++; this.memorized_corners.push(SOLVED[t]); this.memorized_corners.push(this.scrambled[t]);
-        const [nt,grp]=this.returnTarget(this.scrambled[t],'c'); cyc.push(nt); memoed.push(grp);
-        curPos=nt; pob=t; cnt=2; return true; };
-      const floatTo = () => { // po przejściu na kolejny bufor; zwraca 'break' | 'cont'
-        if(gFlipped(curBuf)){ memoed.push(curBuf); if(!breakTo()) return 'break'; }
-        else { curPos=GROUPS[curBuf][0]; pob=curBuf; cnt=0; }
-        return 'cont'; };
-      if(gFlipped(curBuf)){
-        const t=this.findFreeTarget(memoed,'c');
-        if(t!==null){ this.corner_breaks++; this.memorized_corners.push(SOLVED[t]); this.memorized_corners.push(this.scrambled[t]);
-          const [nt,grp]=this.returnTarget(this.scrambled[t],'c'); cyc.push(nt); memoed.push(grp); memoed.push(curBuf); curPos=nt; pob=t; cnt=2; }
-      } else curPos=GROUPS[curBuf][0];
-      outer: while(steps<200 && curPos!==null){
-        steps++;
-        const ts=this.scrambled[curPos];
-        if(isBuf(ts)){
-          const n=cnt;
-          if(ts==='bufferX' && n>0 && n%2===0){
-            const [nb,ni]=nextBuf(bufIdx, memoed.concat([curBuf]));
-            if(nb!==null){ memoed.push(curBuf); bufIdx=ni; curBuf=nb; this.corner_floated=true; this.corner_float_buffers.push(curBuf);
-              if(floatTo()==='break') break outer; continue; }
-          }
-          if(!breakTo()) break; direct=false; continue;
-        }
-        const [nt,grp]=this.returnTarget(ts,'c');
-        const isClose = this.returnGroup(nt)===pob && cnt>0;
-        const before=cnt;
-        this.memorized_corners.push(ts); cyc.push(curPos); cnt++; memoed.push(grp);
-        if(isClose){
-          const cg=this.returnGroup(nt); if(!memoed.includes(cg)) memoed.push(cg);
-          const n=before+1;
-          if(n>0 && n%2===0 && direct){
-            const [nb,ni]=nextBuf(bufIdx, memoed.concat([curBuf]));
-            if(nb!==null){ memoed.push(curBuf); bufIdx=ni; curBuf=nb; this.corner_floated=true; this.corner_float_buffers.push(curBuf);
-              if(floatTo()==='break') break outer; continue; }
-          }
-          if(!breakTo()) break; direct=false; continue;
-        }
-        curPos=nt;
-      }
-      if(this.memorized_corners.length%2===1){ this.memoswap(); this.parity=1; }
-      this._edges(memoed);
-    }
-    memoswap(){
-      let nG,nH,nX,n1;
-      for(const k of KEYS){ if(k.length!==2) continue; const v=this.scrambled[k];
-        if(v==='bufferX') nG=k; else if(v==='buffer1') nH=k; else if(v==='G') nX=k; else if(v==='H') n1=k; }
-      this.scrambled[nX]='bufferX'; this.scrambled[n1]='buffer1'; this.scrambled[nG]='G'; this.scrambled[nH]='H';
+      // obrócone w miejscu: bez buforów, z których zaczynaliśmy cykl; krawędzie po memoswapie
+      const used = new Set([...C.used, ...E.used]);
+      const tw = (home, len) => GROUP_KEYS.filter(g=>g.length===len && !used.has(g) && !GROUPS[g].every(p=>home[p]===p) && GROUPS[g].every(p=>GROUP_OF[home[p]]===g));
+      const twC = new Set(tw(hc,3)), twE = new Set(tw(he,2));
+      this.flipped_groups = this.flipped_groups.filter(g=>{ const G=GROUP_OF[g]||g; return G.length===3 ? twC.has(G) : twE.has(G); });
+      for(const g of twE) if(!this.flipped_groups.some(x=>(GROUP_OF[x]||x)===g)) this.flipped_groups.push(g);
+      this.flips = this.flipped_groups.filter(g=>g.length===2).length; this.twists = this.flipped_groups.filter(g=>g.length===3).length;
+      // ułożone (bez buforów, jak wcześniej) — krawędzie liczone po memoswapie
+      this.solved_groups = GROUP_KEYS.filter(g=>{ const h=g.length===3?hc:he; return !BUFFERS.has(g) && GROUPS[g].every(p=>h[p]===p); });
+      this.solved_edges = this.solved_groups.filter(g=>g.length===2).length; this.solved_corners = this.solved_groups.filter(g=>g.length===3).length;
     }
     summary(){
       this.corner_targets = this.memorized_corners.length;
@@ -232,7 +230,10 @@ var BLD = (function(){
     let fi='', ci=''; for(const t of s.flipped_groups){ if(t.length===2) fi+="'"; else ci+="'"; }
     return Object.assign({
       ok:true, edge_targets:s.edge_targets, corner_targets:s.corner_targets, flips:s.flips, twists:s.twists, parity:s.parity,
-      edge_breaks:s.edge_breaks, corner_breaks:s.corner_breaks, solved_edges:s.solved_edges, solved_corners:s.solved_corners,
+      edge_breaks:s.edge_breaks, corner_breaks:s.corner_breaks, edge_floats:s.edge_floats, corner_floats:s.corner_floats,
+      parity_buffer:s.parity_buffer||'', memoswap:s.memoswap_pair||'',
+      corner_buffers:(s.corner_segments||[]).map(g=>({b:g.buffer, n:g.letters.length, solved:g.solved})), edge_buffers:(s.edge_segments||[]).map(g=>({b:g.buffer, n:g.letters.length, solved:g.solved})),
+      solved_edges:s.solved_edges, solved_corners:s.solved_corners,
       algorithms:s.algorithms, notation: `${s.edge_targets}${fi}/${s.corner_targets}${ci}`,
       edge_pairs:[...s.edge_memo_pairs], corner_pairs:[...s.corner_memo_pairs],
       flip_edges: s.flipped_groups.filter(g=>g.length===2).map(g=>SOLVED[g]||'?'),
@@ -276,55 +277,23 @@ var BLD = (function(){
   }
 
   /* ===== scrambler: cechy do filtrów (wersja z floatem) + get_buffer_info ===== */
-  function bufferInfo(st, parity){
-    const raw = st;
-    const s = new Solve(raw, {noMemo:true});
-    const CBUF=new Set(['bufferX','buffer1','buffer2']), EBUF=new Set(['bufferX','buffer1']), UR=new Set(['G','H']);
-    const setEq=(a,b)=>a.size===b.size && [...a].every(x=>b.has(x));
-    const cStatus = g => { const pos=GROUPS[g], th=new Set(pos.map(p=>raw[p])); if(setEq(th,CBUF)) return raw[pos[0]]==='bufferX'?'ulozony':'zajety'; return null; };
-    const eStatus = g => { const pos=GROUPS[g], th=new Set(pos.map(p=>raw[p]));
-      if(g==='UF' && parity){ if(setEq(th,UR)) return raw[pos[0]]==='G'?'ulozony':'zajety'; return null; }
-      if(setEq(th,EBUF)) return raw[pos[0]]==='bufferX'?'ulozony':'zajety'; return null; };
-    const trace = (et, start, init, skip) => {
-      const cyc=[start], memoed=[...init]; let pob='', cur=[], subs=[], main=null, isMain=true, cbg=null;
-      for(let i=0;i<cyc.length;i++){
-        const ct=cyc[i], sticker=s.scrambled[ct];
-        if(isBuf(sticker) || s.returnGroup(ct)===pob){
-          const free=s.findFreeTarget(memoed, et);
-          if(isMain){ main={letters: skip?[]:cur.slice()}; isMain=false; }
-          else { const mid=cur.length>2?cur.slice(1,-1):[], cl=cur.length?cur[cur.length-1]:null;
-            if(cbg && (!subs.length || subs[subs.length-1].group!==cbg)) subs.push({group:cbg, letters:mid, closing:cl}); }
-          if(free===null) break;
-          cbg=free; pob=free; const ns=s.scrambled[free]; cur=[SOLVED[free], ns];
-          const [nt,grp]=s.returnTarget(ns, et); cyc.push(nt); memoed.push(grp);
-        } else { cur.push(sticker); const [nt,grp]=s.returnTarget(sticker, et); cyc.push(nt); memoed.push(grp); }
-      }
-      if(!isMain && cur.length && cbg){ const mid=cur.length>2?cur.slice(1,-1):[], cl=cur[cur.length-1];
-        if(!subs.length || subs[subs.length-1].group!==cbg) subs.push({group:cbg, letters:mid, closing:cl}); }
-      if(isMain && cur.length) main={letters: skip?[]:cur.slice()};
-      return [main, subs, memoed];
-    };
-    const res={corners:[], edges:[]};
-    const [mc, sc, cm] = trace('c','UFR',[]);
-    const su=cStatus('UFR'), ml=mc?mc.letters:[];
-    if(su || ml.length) res.corners.push({buffer:'UFR', status:su, letters:ml});
-    for(const sub of sc){ const g=sub.group; if(['UFL','UBR','UBL'].includes(g)){ const st2=cStatus(g); if(sub.letters.length||sub.closing||st2) res.corners.push({buffer:g, type:'secondary', status:st2, letters:sub.letters, closing:sub.closing}); } }
-    const uf=eStatus('UF'), skip=!!(parity && uf==='ulozony');
-    const [me, se] = trace('e','UF',cm,skip);
-    const mle=me?me.letters:[];
-    if(uf || mle.length) res.edges.push({buffer:'UF', status:uf, letters:mle});
-    for(const sub of se){ const g=sub.group; if(['UB','UR','UL'].includes(g)){ const st2=eStatus(g); if(sub.letters.length||sub.closing||st2) res.edges.push({buffer:g, type:'secondary', status:st2, letters:sub.letters, closing:sub.closing}); } }
-    return res;
+  /** informacje o buforach (segmenty memo): {corners:[{buffer,status,letters,parity}], edges:[...]} */
+  function segInfo(s){
+    const f = g => ({buffer:g.buffer, status: g.solved && !g.letters.length ? 'ulozony' : null, letters:g.letters.slice(), parity:g.parity, twisted:g.twisted});
+    return {corners:(s.corner_segments||[]).map(f), edges:(s.edge_segments||[]).map(f), parity_buffer:s.parity_buffer||'', memoswap:s.memoswap_pair||''};
   }
+  function bufferInfo(st){ return segInfo(new Solve(st)); }
   /** cechy scramblera (generate_scrambles) dla stanu naklejek */
   function scramblerFeatures(st){
-    const s = new Solve(st, {float:true});
+    const s = new Solve(st);
     const tw = s.flipped_groups.filter(g=>g.length===3);
     const ltct = (s.parity && tw.length && s.corner_memo_pairs.length) ? tw.map(t=>s.corner_memo_pairs[s.corner_memo_pairs.length-1].slice(-1) + SOLVED[t].toLowerCase()) : [];
     return {
       s, ltct, edges: s.memorized_edges_str.length, corners: s.corner_memo_pairs.join('').length, flips:s.flips, twists:s.twists,
       breaks_e:s.edge_breaks, breaks_c:s.corner_breaks, solved_e:s.solved_edges, solved_c:s.solved_corners, parity:!!s.parity,
+      floats_e:s.edge_floats, floats_c:s.corner_floats, parity_buffer:s.parity_buffer||'',
       corner_floated: !!s.corner_floated, corner_float_buffers: s.corner_float_buffers.slice(),
+      edge_floated: !!s.edge_floated, edge_float_buffers: s.edge_float_buffers.slice(),
       uf_solved: st.UF==='bufferX' && st.FU==='buffer1', ufr_solved: st.UFR==='bufferX' && st.FUR==='buffer1' && st.RUF==='buffer2',
     };
   }
@@ -346,6 +315,9 @@ var BLD = (function(){
     if(!matchF(x.solved_c, F.solved_c)) return null;
     if(spec.parity!=null && x.parity!==!!spec.parity) return null;
     if(spec.float!=null){ if(spec.float===false){ if(x.corner_floated) return null; } else if(!x.corner_float_buffers.includes(spec.float)) return null; }
+    if(spec.floatE!=null){ if(spec.floatE===false){ if(x.edge_floated) return null; } else if(!x.edge_float_buffers.includes(spec.floatE)) return null; }
+    if(!matchF(x.floats_e, F.floats_e)) return null;
+    if(!matchF(x.floats_c, F.floats_c)) return null;
     if(!checkSet(adv.flipped_e, s.flipped_groups, adv.flipped_e_logic)) return null;
     // twisty: porównujemy po grupie (UBR), nie po zorientowanej naklejce (BUR/RUB) — w oryginale filtr nigdy nie trafiał
     if(!checkSet(adv.twisted_c, s.flipped_groups.map(g=>GROUP_OF[g]||g), adv.twisted_c_logic)) return null;
@@ -359,7 +331,7 @@ var BLD = (function(){
     const BT = {buf_tgt_ufr:['corners','UFR'], buf_tgt_ufl:['corners','UFL'], buf_tgt_ubr:['corners','UBR'], buf_tgt_ubl:['corners','UBL'],
                 buf_tgt_uf:['edges','UF'], buf_tgt_ub:['edges','UB'], buf_tgt_ur:['edges','UR'], buf_tgt_ul:['edges','UL']};
     const needBuf = ['buf_alg_ufr','buf_alg_ufl','buf_alg_ubr','buf_alg_ubl', ...Object.keys(BT)].some(k=>F[k]!=null);
-    if(needBuf || spec.withBufInfo){ try{ bi=bufferInfo(st, s.parity); }catch(e){ bi={corners:[],edges:[]}; } }
+    bi = segInfo(s);
     if(needBuf){
       const ba = name => { for(const e of bi.corners) if(e.buffer===name) return Math.floor((e.letters.length+1)/2); return 0; };
       if(!matchF(ba('UFR'), F.buf_alg_ufr) || !matchF(ba('UFL'), F.buf_alg_ufl) || !matchF(ba('UBR'), F.buf_alg_ubr) || !matchF(ba('UBL'), F.buf_alg_ubl)) return null;  // stare presety (algi)
@@ -372,7 +344,7 @@ var BLD = (function(){
   }
   function specActive(spec){
     if(!spec) return false;
-    if(spec.parity!=null || spec.float!=null) return true;
+    if(spec.parity!=null || spec.float!=null || spec.floatE!=null) return true;
     if(Object.values(spec.filters||{}).some(f=>f!=null && (('exact' in f && f.exact!=null) || f.min!=null || f.max!=null))) return true;
     const a=spec.adv||{};
     if(a.buffer_edge!=null || a.buffer_corner!=null) return true;
@@ -388,6 +360,6 @@ var BLD = (function(){
     return out.join(' ');
   }
   return {SOLVED, KEYS, GROUPS, scrambleStickers, Solve, analyze, analyzeStickers, stickersFromFacelets, features,
-    scramblerFeatures, scramblerMatch, bufferInfo, specActive, randomMoveScramble, MOVE_RE};
+    scramblerFeatures, scramblerMatch, bufferInfo, segInfo, setOptions, specActive, randomMoveScramble, MOVE_RE};
 })();
 if(typeof module!=='undefined') module.exports = BLD;

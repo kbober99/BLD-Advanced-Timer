@@ -57,7 +57,10 @@ ana_dom = d
 
 # ---------------- JS analizatora ----------------
 j = ana_js
-j = sub(j, 'const PY_HASH = "45a9d104b99c";', 'const PY_HASH = "js-1";  // wersja silnika JS (zmiana = przeliczenie cech)')
+j = sub(j, 'const PY_HASH = "45a9d104b99c";', 'const PY_HASH = "js-2-float";  // wersja silnika JS (zmiana = przeliczenie cech)')
+j = sub(j, '  {k:"corner_breaks",  l:"Cycle breaki rogów", s:"cbR"},\n', '  {k:"corner_breaks",  l:"Cycle breaki rogów", s:"cbR"},\n  {k:"edge_floats",    l:"Floaty krawędzi", s:"flK"},\n  {k:"corner_floats",  l:"Floaty rogów", s:"flR"},\n')
+j = sub(j, '["edge_breaks","Cycle breaki"],["solved_edges","Rozwiązane"]]]', '["edge_breaks","Cycle breaki"],["edge_floats","Floaty"],["solved_edges","Rozwiązane"]]]')
+j = sub(j, '["corner_breaks","Cycle breaki"],["solved_corners","Rozwiązane"]]]', '["corner_breaks","Cycle breaki"],["corner_floats","Floaty"],["solved_corners","Rozwiązane"]]]')
 j = sub(j, 'const PYODIDE_URL = "https://cdn.jsdelivr.net/npm/pyodide@314.0.7/";\n', '')
 j = sub(j, 'const CUBEJS_URL = "https://cdn.jsdelivr.net/npm/cubejs@1.3.2/lib/";\n', '')
 # zapis / odczyt: tylko ustawienia analizy (dane = sesje timera)

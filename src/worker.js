@@ -57,7 +57,7 @@ if(typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && se
   self.onmessage = e => {
     const m = e.data;
     if(m.type === "init"){ const t=Date.now(); GenCore.init(); postMessage({type:"ready", ms:Date.now()-t}); }
-    else if(m.type === "gen"){ GenCore.init(); jobs.set(m.id, {id:m.id, count:m.count, spec:m.spec||null, rot:m.rot!==false, withInfo:!!m.withInfo, maxTries:m.maxTries||200000, tries:0, found:0}); pump(); }
+    else if(m.type === "gen"){ GenCore.init(); if(m.opts) BLD.setOptions(m.opts); jobs.set(m.id, {id:m.id, count:m.count, spec:m.spec||null, rot:m.rot!==false, withInfo:!!m.withInfo, maxTries:m.maxTries||200000, tries:0, found:0}); pump(); }
     else if(m.type === "cancel"){ jobs.delete(m.id); }
   };
 }

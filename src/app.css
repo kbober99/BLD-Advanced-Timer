@@ -309,3 +309,7 @@ table th, table td{text-align:center!important}
 .dnfchip.base{color:var(--muted)}
 .dnfchip button{border:none;background:transparent;color:var(--muted);padding:0 0 0 2px;font-size:11px;cursor:pointer}
 .dnfchip button:hover{color:var(--bad)}
+
+/* float buforów */
+.bufl{display:inline-block;font:700 9.5px var(--mono);color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:0 3px;margin-right:2px;vertical-align:middle}
+.bufp .parb{color:var(--bad);font-size:11px}

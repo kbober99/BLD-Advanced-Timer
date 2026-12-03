@@ -218,6 +218,17 @@
     <p class="note">Sterowanie: przytrzymaj <kbd>spację</kbd> aż czas zrobi się zielony i puść — start memo. W trakcie: <kbd>spacja</kbd> (lub dowolny klawisz) kończy memo, kolejne naciśnięcie zatrzymuje. <kbd>Esc</kbd> przerywa układanie (bez zapisu). Po ułożeniu: <kbd>Ctrl</kbd>+<kbd>1</kbd> OK, <kbd>Ctrl</kbd>+<kbd>2</kbd> +2, <kbd>Ctrl</kbd>+<kbd>3</kbd> DNF, <kbd>Ctrl</kbd>+<kbd>Z</kbd> usuń ostatnie. Na telefonie: dotknij i przytrzymaj pole timera.</p>
   </section>
   <section class="panel">
+    <h3 class="h3">Floatowanie buforów i memoswap</h3>
+    <p class="note" style="margin:0 0 10px">Kolejność floatu: rogi UFR → UFL → UBR → UBL, krawędzie UF → UB → UR → UL. Przejście na kolejny bufor następuje tylko wtedy, gdy cykl wraca dokładnie na naklejkę bieżącego bufora po parzystej liczbie targetów i zostały jeszcze nieułożone elementy. Trafienie w klocek buforowy inną naklejką to zwykłe włamanie. Bufor obrócony w miejscu musi zacząć własny cykl.</p>
+    <p class="note" style="margin:0 0 10px">Memoswap krawędzi przy parity: wybierz, który klocek zamienia się oznaczeniami z UF w zależności od bufora rogów, z którego wychodzi parity (zamieniane są wszystkie 4 kombinacje naklejek, kolejność floatu się nie zmienia).</p>
+    <div class="row" style="gap:18px;align-items:flex-end">
+      <label class="ctl">Parity z UFR <select id="swUFR"><option value="">— brak (placeholder)</option><option value="UB">UF–UB</option><option value="UR">UF–UR</option><option value="UL">UF–UL</option></select></label>
+      <label class="ctl">Parity z UFL <select id="swUFL"><option value="">— brak (placeholder)</option><option value="UB">UF–UB</option><option value="UR">UF–UR</option><option value="UL">UF–UL</option></select></label>
+      <label class="ctl">Parity z UBR <select id="swUBR"><option value="">— brak (placeholder)</option><option value="UB">UF–UB</option><option value="UR">UF–UR</option><option value="UL">UF–UL</option></select></label>
+      <label class="ctl">Parity z UBL <select id="swUBL"><option value="">— brak (placeholder)</option><option value="UB">UF–UB</option><option value="UR">UF–UR</option><option value="UL">UF–UL</option></select></label>
+    </div>
+  </section>
+  <section class="panel">
     <h3 class="h3">Powody DNF</h3>
     <p class="note" style="margin:0 0 10px">Kategorie do wyboru po próbie zakończonej DNF-em. Własne kategorie dodajesz tutaj. „Inne” zawsze jest na końcu i pozwala dopisać opis. Skróty w oknie po próbie: <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd> według kolejności.</p>
     <div id="dnfList" class="dnflist"></div>
