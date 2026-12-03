@@ -3447,7 +3447,8 @@ var BLD = (function(){
       floats_e:s.edge_floats, floats_c:s.corner_floats, parity_buffer:s.parity_buffer||'',
       corner_floated: !!s.corner_floated, corner_float_buffers: s.corner_float_buffers.slice(),
       edge_floated: !!s.edge_floated, edge_float_buffers: s.edge_float_buffers.slice(),
-      uf_solved: st.UF==='bufferX' && st.FU==='buffer1', ufr_solved: st.UFR==='bufferX' && st.FUR==='buffer1' && st.RUF==='buffer2',
+      // po memoswapie (parity) „ułożony UF” = na UF stoi klocek z pary swapu (np. biało-czerwony przy UF–UR)
+      uf_solved: !!(s.edge_segments[0] && s.edge_segments[0].solved), ufr_solved: !!(s.corner_segments[0] && s.corner_segments[0].solved),
     };
   }
   function matchF(v, f){ if(f==null) return true; if('exact' in f){ return f.exact==null || v===f.exact; }
