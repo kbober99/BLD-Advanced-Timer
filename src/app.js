@@ -1118,7 +1118,8 @@ const FILTERS_CORNER = [
   {id:"floats_c", label:"Floaty", min:0, max:3},
   {id:"buf_tgt_ufr", label:"Targety UFR", min:0, max:12}, {id:"buf_tgt_ufl", label:"Targety UFL", min:0, max:12},
   {id:"buf_tgt_ubr", label:"Targety UBR", min:0, max:12}, {id:"buf_tgt_ubl", label:"Targety UBL", min:0, max:12}];
-const FILTERS = [...FILTERS_EDGE, ...FILTERS_CORNER];
+const FILTERS_ALGS = [{id:"algs", label:"Liczba algów", min:0, max:20}];
+const FILTERS = [...FILTERS_ALGS, ...FILTERS_EDGE, ...FILTERS_CORNER];
 const ADV = [
   {id:"flipped-e", k:"flipped_e", side:"e", label:"Flipnięte krawędzie", kind:"pos"},
   {id:"solved-e", k:"solved_e", side:"e", label:"Ułożone krawędzie", kind:"pos"},
@@ -1129,8 +1130,8 @@ const ADV = [
   {id:"memo-ltct", k:"memo_ltct", side:"c", label:"LTCT (parity + twist)", kind:"ltct"}];
 const POS_OPTS = {"flipped-e":['UB','UL','UR','DF','DL','DB','DR','FR','FL','BR','BL'], "solved-e":['UB','UL','UR','DF','DL','DB','DR','FR','FL','BR','BL'],
   "twisted-c":['UBR','UBL','UFL','DBR','DBL','DFL','DFR'], "solved-c":['UBR','UBL','UFL','DBR','DBL','DFL','DFR']};
-const SF = {flt:{}, parity:"any", float:"any", floatE:"any", bufE:"any", bufC:"any", adv:{}, logic:{}, results:[], job:null};
-function sfReset(){ FILTERS.forEach(f=>SF.flt[f.id]={mode:"any", exact:"", min:"", max:""}); SF.parity="any"; SF.float="any"; SF.floatE="any"; SF.bufE="any"; SF.bufC="any"; ADV.forEach(a=>{ SF.adv[a.id]=[]; SF.logic[a.id]="or"; }); }
+const SF = {flt:{}, algsExt:false, parity:"any", float:"any", floatE:"any", bufE:"any", bufC:"any", adv:{}, logic:{}, results:[], job:null};
+function sfReset(){ FILTERS.forEach(f=>SF.flt[f.id]={mode:"any", exact:"", min:"", max:""}); SF.algsExt=false; SF.parity="any"; SF.float="any"; SF.floatE="any"; SF.bufE="any"; SF.bufC="any"; ADV.forEach(a=>{ SF.adv[a.id]=[]; SF.logic[a.id]="or"; }); }
 sfReset();
 const letters = t => [...new Set(Object.values(state.scheme[t]))].sort();
 function advOptions(a){
@@ -1149,6 +1150,8 @@ function renderFilters(){
   const fr = f => { const s=SF.flt[f.id];
     return `<div class="frow" data-f="${f.id}"><div class="ftop"><label>${f.label}</label>${seg([["dow.","any"],["=","exact"],["od–do","range"]], s.mode)}</div>
       ${s.mode==="exact"?`<div class="fin one"><input type="number" min="${f.min}" max="${f.max}" data-k="exact" value="${s.exact}" placeholder="dokładnie"></div>`:s.mode==="range"?`<div class="fin"><input type="number" min="${f.min}" max="${f.max}" data-k="min" value="${s.min}" placeholder="min"><input type="number" min="${f.min}" max="${f.max}" data-k="max" value="${s.max}" placeholder="maks"></div>`:""}</div>`; };
+  $("fAlgs").innerHTML = FILTERS_ALGS.map(fr).join("") + `<div class="frow" data-o="algsExt"><div class="ftop"><label>Sposób liczenia algów</label>${seg([["podstawowy",false],["rozszerzony",true]], SF.algsExt)}</div>
+    <div class="small muted">${SF.algsExt ? "Z floatami i LTCT: 4 targety z innego bufora to 2 algi, a parity z twistem to 1 alg." : "Bez floatów i LTCT: 4 targety z innego bufora to włamanie, czyli 3 algi, a parity i twist to 2 algi."} 1 lub 2 flipy to 1 alg, 3 lub 4 to 2 algi; twisty tak samo, osobno.</div></div>`;
   $("fEdge").innerHTML = FILTERS_EDGE.map(fr).join("");
   $("fCorner").innerHTML = FILTERS_CORNER.map(fr).join("");
   $("fOther").innerHTML = `<div class="frow" data-o="parity"><div class="ftop"><label>Parity</label>${seg([["dow.","any"],["nie",false],["tak",true]], SF.parity)}</div></div>
@@ -1165,10 +1168,11 @@ function renderFilters(){
 }
 function bindFilters(){
   const onSeg = (root, fn) => root.addEventListener("click", e=>{ const b=e.target.closest(".seg button"); if(!b) return; fn(b, JSON.parse(b.dataset.v)); });
+  onSeg($("fAlgs"), (b,v)=>{ const f=b.closest("[data-f]"); if(f) SF.flt[f.dataset.f].mode=v; else SF.algsExt=v; renderFilters(); });
   onSeg($("fEdge"), (b,v)=>{ SF.flt[b.closest("[data-f]").dataset.f].mode=v; renderFilters(); });
   onSeg($("fCorner"), (b,v)=>{ SF.flt[b.closest("[data-f]").dataset.f].mode=v; renderFilters(); });
   onSeg($("fOther"), (b,v)=>{ SF[b.closest("[data-o]").dataset.o]=v; renderFilters(); });
-  for(const id of ["fEdge","fCorner"]) $(id).addEventListener("input", e=>{ const i=e.target; if(!i.dataset.k) return; SF.flt[i.closest("[data-f]").dataset.f][i.dataset.k] = i.value===""?"":+i.value; validateFilters(); });
+  for(const id of ["fAlgs","fEdge","fCorner"]) $(id).addEventListener("input", e=>{ const i=e.target; if(!i.dataset.k) return; SF.flt[i.closest("[data-f]").dataset.f][i.dataset.k] = i.value===""?"":+i.value; validateFilters(); });
   for(const id of ["advEdge","advCorner"]){
     const root=$(id);
     onSeg(root, (b,v)=>{ SF.logic[b.closest("[data-a]").dataset.a]=v; renderFilters(); });
@@ -1196,7 +1200,7 @@ function filtersToSpec(){
   const adv={};
   for(const a of ADV){ adv[a.k]=SF.adv[a.id].map(v=>tr(a,v)); adv[a.k+"_logic"]=SF.logic[a.id]; }
   adv.buffer_edge = SF.bufE==="any"?null:SF.bufE; adv.buffer_corner = SF.bufC==="any"?null:SF.bufC;
-  return {filters, parity: SF.parity==="any"?null:SF.parity, float: SF.float==="any"?null:SF.float, floatE: SF.floatE==="any"?null:SF.floatE, adv};
+  return {filters, algsExt: SF.algsExt, parity: SF.parity==="any"?null:SF.parity, float: SF.float==="any"?null:SF.float, floatE: SF.floatE==="any"?null:SF.floatE, adv};
 }
 function getConflict(){
   const cs=SF.flt.corners; let ex=null, lo=null, hi=null;
@@ -1212,12 +1216,12 @@ function validateFilters(){ const c=getConflict(); $("fConflict").textContent = 
 function collectPreset(name){ // zgodny z presetami BLD Scramble Generatora
   const filters={}; FILTERS.forEach(f=>{ filters[f.id]={...SF.flt[f.id]}; });
   const adv={}; ADV.forEach(a=>adv[a.id]=[...SF.adv[a.id]]);
-  return {name, filters, parity:SF.parity, nScrambles:$("sN").value, adv, logic:{...SF.logic}, advOpen:$("advBox").open, bufferEdge:SF.bufE, bufferCorner:SF.bufC, floatFilter:SF.float, floatFilterE:SF.floatE, scheme: state.scheme};
+  return {name, filters, algsExt:SF.algsExt, parity:SF.parity, nScrambles:$("sN").value, adv, logic:{...SF.logic}, advOpen:$("advBox").open, bufferEdge:SF.bufE, bufferCorner:SF.bufC, floatFilter:SF.float, floatFilterE:SF.floatE, scheme: state.scheme};
 }
 function applyPreset(d){
   sfReset();
   for(const f of FILTERS){ const s=(d.filters||{})[f.id]; if(s) SF.flt[f.id]={mode:s.mode||"any", exact:s.exact??"", min:s.min??"", max:s.max??""}; }
-  SF.parity = d.parity ?? "any"; SF.float = d.floatFilter ?? "any"; SF.floatE = d.floatFilterE ?? "any"; SF.bufE = d.bufferEdge ?? "any"; SF.bufC = d.bufferCorner ?? "any";
+  SF.algsExt = !!d.algsExt; SF.parity = d.parity ?? "any"; SF.float = d.floatFilter ?? "any"; SF.floatE = d.floatFilterE ?? "any"; SF.bufE = d.bufferEdge ?? "any"; SF.bufC = d.bufferCorner ?? "any";
   for(const a of ADV){ const vals=(d.adv||{})[a.id]||[]; SF.adv[a.id]=vals.map(v=>normTag(a,String(v))).filter(Boolean); if(d.logic && d.logic[a.id]) SF.logic[a.id]=d.logic[a.id]; }
   if(d.nScrambles) $("sN").value=d.nScrambles;
   if(d.advOpen) $("advBox").open=true;
@@ -1225,7 +1229,7 @@ function applyPreset(d){
 }
 function scrCard(it, i){
   const x=it.x, g=uf(featOf(it.scramble));
-  const tags = x ? [`K: ${x.edges}`, `R: ${x.corners}`, `flip ${x.flips} / twist ${x.twists}`, `cb ${x.breaks_e}/${x.breaks_c}`, `float ${x.floats_e||0}/${x.floats_c||0}`, `ułożone ${x.solved_e}/${x.solved_c}`, x.parity?(x.parity_buffer?"PARITY "+x.parity_buffer:"parity"):"bez parity"] : [];
+  const tags = x ? [...(x.algs ? [`algi ${x.algs.basic} (rozsz. ${x.algs.ext})`] : []), `K: ${x.edges}`, `R: ${x.corners}`, `flip ${x.flips} / twist ${x.twists}`, `cb ${x.breaks_e}/${x.breaks_c}`, `float ${x.floats_e||0}/${x.floats_c||0}`, `ułożone ${x.solved_e}/${x.solved_c}`, x.parity?(x.parity_buffer?"PARITY "+x.parity_buffer:"parity"):"bez parity"] : [];
   if(x && x.buf_info && x.buf_info.memoswap) tags.push("memoswap "+x.buf_info.memoswap);
   let ltct=""; if(x && x.ltct.length){ const m=schemeMaps(INTERNAL_SCHEME, state.scheme); ltct = x.ltct.map(c=>m.c(c[0])+m.c(c[1].toUpperCase()).toLowerCase()).join(" "); tags.push("LTCT "+ltct); }
   return `<div class="scard"><div><div class="s">${i+1}. ${esc(it.scramble)}</div><div class="meta">${howHtml(it.how)}${tags.map(t=>`<span class="tag">${esc(t)}</span>`).join("")}</div>${bufPanel(x)}

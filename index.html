@@ -963,7 +963,8 @@ table th, table td{text-align:center!important}
         <button id="pLoad" title="Wczytaj preset .json (także z BLD Scramble Generatora)">Wczytaj</button>
         <button id="pReset" class="danger" title="Wyczyść wszystkie filtry">Wyczyść</button>
       </div>
-      <div class="fgrid">
+      <div id="fAlgs"></div>
+      <div class="fgrid" style="margin-top:10px">
         <div><div class="sechead">Krawędzie</div><div id="fEdge"></div></div>
         <div><div class="sechead">Rogi</div><div id="fCorner"></div></div>
       </div>
@@ -3452,6 +3453,19 @@ var BLD = (function(){
     return {corners:(s.corner_segments||[]).map(f), edges:(s.edge_segments||[]).map(f), parity_buffer:s.parity_buffer||'', memoswap:s.memoswap_pair||''};
   }
   function bufferInfo(st){ return segInfo(new Solve(st)); }
+  /* ===== liczba algów (zasady zawodnika) =====
+     targety/2 w górę (parity = ostatni pojedynczy target rogów) + flipy/2 w górę + twisty/2 w górę; flipów z twistami nie łączymy.
+     Podstawowa: bez floatów (inny bufor = włamanie) i bez LTCT, parity zawsze z UFR, więc krawędzie z memoswapem ustawionym dla UFR.
+     Rozszerzona: memo z floatami, a parity zabiera jeden twist (LTCT). */
+  const algsPart = (targets, turned, ltct) => Math.ceil(targets/2) + Math.ceil((turned - (ltct && turned ? 1 : 0))/2);
+  function algCounts(s){
+    const basic = (home, type, main) => { const m=memoType(home, type, [main], false); return {n:m.letters.length, a:algsPart(m.letters.length, inPlace(home, type, [main]).turned.length, false)}; };
+    const c = basic(homeMap(s.scrambled,'c'), 'c', 'UFR');
+    let he = homeMap(s.scrambled,'e');
+    const p = c.n%2 ? swapPartner('UFR') : ''; if(p) he = swapHome(he, 'UF', p);
+    return {basic: c.a + basic(he, 'e', 'UF').a,
+      ext: algsPart(s.memorized_edges.length, s.flips, false) + algsPart(s.memorized_corners.length, s.twists, !!s.parity)};
+  }
   /** cechy scramblera (generate_scrambles) dla stanu naklejek */
   function scramblerFeatures(st){
     const s = new Solve(st);
@@ -3474,6 +3488,7 @@ var BLD = (function(){
   function scramblerMatch(st, spec){
     const x = scramblerFeatures(st);
     if(!featuresMatch(x, spec)) return null;
+    x.algs = algCounts(x.s);
     x.buf_info = segInfo(x.s);
     delete x.s;
     return x;
@@ -3496,6 +3511,7 @@ var BLD = (function(){
     if(!matchF(x.floats_e, F.floats_e)) return false;
     if(!matchF(x.floats_c, F.floats_c)) return false;
     if(!checkSet(adv.flipped_e, s.flipped_groups, adv.flipped_e_logic)) return false;
+    if(F.algs!=null && !matchF(algCounts(s)[spec.algsExt ? 'ext' : 'basic'], F.algs)) return false;
     // twisty: porównujemy po grupie (UBR), nie po zorientowanej naklejce (BUR/RUB) — w oryginale filtr nigdy nie trafiał
     if(!checkSet(adv.twisted_c, s.flipped_groups.map(g=>GROUP_OF[g]||g), adv.twisted_c_logic)) return false;
     if(!checkSet(adv.solved_e, s.solved_groups, adv.solved_e_logic)) return false;
@@ -3543,7 +3559,7 @@ var BLD = (function(){
   /** krawędź, z którą UF zamienia się w memoswapie przy parity z danego bufora rogów ('' = bez memoswapu) */
   function swapPartner(parityBuffer){ const p=(OPTS.swap||{})[parityBuffer]; return p && GROUPS[p] && p!=='UF' ? p : ''; }
   return {SOLVED, KEYS, GROUPS, scrambleStickers, Solve, analyze, analyzeStickers, stickersFromFacelets, features,
-    scramblerFeatures, scramblerMatch, featuresMatch, memoType, inPlace, faceletsFromHome, stickersFromHome, swapPartner, swapHome, cw, GROUP_OF, BY_LETTER, CORNER_ORDER, EDGE_ORDER, bufferInfo, segInfo, setOptions, specActive, randomMoveScramble, MOVE_RE};
+    scramblerFeatures, scramblerMatch, featuresMatch, matchF, algsPart, algCounts, memoType, inPlace, faceletsFromHome, stickersFromHome, swapPartner, swapHome, cw, GROUP_OF, BY_LETTER, CORNER_ORDER, EDGE_ORDER, bufferInfo, segInfo, setOptions, specActive, randomMoveScramble, MOVE_RE};
 })();
 if(typeof module!=='undefined') module.exports = BLD;
 
@@ -3708,26 +3724,61 @@ var Builder = (function(){
   }
   const cumulate = (list, w) => { let s=0; const c=list.map(t=>s+=w(t)); return {list, c, total:s}; };
   function draw(d){ const r=Math.random()*d.total; let a=0, b=d.c.length-1; while(a<b){ const m=(a+b)>>1; if(d.c[m]>r) b=m; else a=m+1; } return d.list[a]; }
+
+  /* ---------- liczba algów ---------- */
+  /** algi podstawowe (bez floatów i LTCT) wynikają wprost z układu: każdy cykl poza cyklem głównego bufora to włamanie (długość + 1 targetów) */
+  function basicAlgs(L){
+    let n=0, turned=L.fx.slice(1).reduce((a,b)=>a+b,0);
+    L.blocks.forEach((b,i)=>{ const len=b.bufs.length+b.n; if(!i) n+=len-1; else if(len>1) n+=len+1; else if(b.o) turned++; });
+    for(const c of L.cyc) n+=c.l+1;
+    return BLD.algsPart(n, turned, false);
+  }
+  const extAlgs = (type, L) => type==='c' ? BLD.algsPart(L.x.corners, L.x.twists, L.x.parity) : BLD.algsPart(L.x.edges, L.x.flips, false);
+
   const ALL = FACT[8]*Math.pow(3,7)*FACT[12]*Math.pow(2,11)/2;
-  /** plan dla filtra: p = szansa trafienia zwykłym losowaniem (exact=false: górne ograniczenie), p=0 = taki stan nie istnieje */
+  /** plan dla filtra: p = szansa trafienia zwykłym losowaniem (exact=false: górne ograniczenie), p=0 = taki stan nie istnieje.
+      Krawędzie losujemy w postaci po memoswapie; ich źródło zależy od rogów: parzystości permutacji i algów, które rogi już zużyły. */
   function plan(spec){
     const c=sidePlan('c', spec), e=sidePlan('e', spec);
-    // parzystość permutacji krawędzi (po memoswapie) musi zgadzać się z rogami
-    const E=[0,1].map(q=>cumulate(e.strata.filter(t=>t.eff===q), t=>t.w));
-    const K=cumulate(c.strata.filter(t=>E[t.eff].total>0), t=>t.w*E[t.eff].total);
-    return {spec, c, e, E, K, p:K.total/ALL, exact:!c.checks && !e.checks};
+    const FA=(spec.filters||{}).algs, useA=BLD.specActive({filters:{algs:FA}}), ext=!!spec.algsExt, fits=n=>BLD.matchF(n, FA);
+    const algs = ext ? extAlgs : (type, L)=>basicAlgs(L);
+    const edgeCond=BLD.specActive(e.part), sources=new Map();
+    let exact=!c.checks && !e.checks;
+    const source=t=>{
+      const par=t.L.par, sw=par ? BLD.swapPartner(t.L.x.parity_buffer) : '', sb=par ? BLD.swapPartner('UFR') : '';
+      const a=useA ? algs('c', t.L) : 0, mixed=useA && !ext && sw!==sb;
+      const key=[t.eff, a, mixed ? sw+'/'+sb : ''].join('|');
+      if(!sources.has(key)){
+        let d=cumulate(e.strata.filter(q=>q.eff===t.eff && (!useA || mixed || fits(a+algs('e', q.L)))), q=>q.w), src={d, basic:false, check:false};
+        if(mixed){
+          /* parity z innego bufora niż UFR: algi podstawowe liczą się po innym memoswapie niż reszta cech krawędzi, więc układ nie wyznacza obu naraz.
+             Losujemy z mniejszego z dwóch zbiorów (pasujące algi albo pasująca reszta), a drugi warunek sprawdzamy po wylosowaniu. */
+          const eff=sb ? 0 : 1, S=SIDES.e;
+          const b=cumulate(table('e').filter(L=>L.par===eff && fits(a+basicAlgs(L))).map(L=>({L, j:0, place:null, w:weight(S, L, NOREQ, 0, [], null)})), q=>q.w);
+          if(!d.total || !b.total) src.d={list:[], c:[], total:0};
+          else { if(b.total<d.total) src={d:b, basic:true}; src.check=!src.basic || edgeCond; if(src.check) exact=false; }
+        }
+        sources.set(key, src);
+      }
+      return sources.get(key);
+    };
+    for(const t of c.strata) t.src=source(t);
+    const K=cumulate(c.strata.filter(t=>t.src.d.total>0), t=>t.w*t.src.d.total);
+    return {spec, c, e, K, p:K.total/ALL, exact};
   }
-  /** jedna próba: facelety stanu pasującego do filtra albo null (odrzucone przez listę OR / LTCT) */
+  /** jedna próba: facelety stanu pasującego do filtra albo null (odrzucone przez warunek sprawdzany po wylosowaniu) */
   function attempt(P){
-    const t=draw(P.K), hc=sample(P.c.S, t, P.c.req, P.c.pairs);
+    const t=draw(P.K), src=t.src, hc=sample(P.c.S, t, P.c.req, P.c.pairs);
     if(P.c.checks && !BLD.featuresMatch(sideFeatures(hc), P.c.part)) return null;
-    let he=sample(P.e.S, draw(P.E[t.eff]), P.e.req, P.e.pairs);
-    if(P.e.checks && !BLD.featuresMatch(sideFeatures(he), P.e.part)) return null;
-    const sw = t.L.par ? BLD.swapPartner(t.L.x.parity_buffer) : '';
+    let he = src.basic ? sample(P.e.S, draw(src.d), NOREQ, []) : sample(P.e.S, draw(src.d), P.e.req, P.e.pairs);
+    if(!src.basic && P.e.checks && !BLD.featuresMatch(sideFeatures(he), P.e.part)) return null;
+    const sw = t.L.par ? BLD.swapPartner(src.basic ? 'UFR' : t.L.x.parity_buffer) : '';
     if(sw) he=BLD.swapHome(he, 'UF', sw);      // memoswap jest odwracalny: wracamy do prawdziwego ułożenia krawędzi
-    return BLD.faceletsFromHome(Object.assign({}, hc, he));
+    const home=Object.assign({}, hc, he);
+    if(src.check && !BLD.featuresMatch(BLD.scramblerFeatures(BLD.stickersFromHome(home)), P.spec)) return null;
+    return BLD.faceletsFromHome(home);
   }
-  return {plan, attempt, table, _:{SIDES, layouts, weight, sample, sideFeatures, NOREQ}};
+  return {plan, attempt, table, _:{SIDES, layouts, weight, sample, sideFeatures, basicAlgs, extAlgs, NOREQ}};
 })();
 if(typeof module!=='undefined') module.exports = Builder;
 
@@ -6951,7 +7002,8 @@ const FILTERS_CORNER = [
   {id:"floats_c", label:"Floaty", min:0, max:3},
   {id:"buf_tgt_ufr", label:"Targety UFR", min:0, max:12}, {id:"buf_tgt_ufl", label:"Targety UFL", min:0, max:12},
   {id:"buf_tgt_ubr", label:"Targety UBR", min:0, max:12}, {id:"buf_tgt_ubl", label:"Targety UBL", min:0, max:12}];
-const FILTERS = [...FILTERS_EDGE, ...FILTERS_CORNER];
+const FILTERS_ALGS = [{id:"algs", label:"Liczba algów", min:0, max:20}];
+const FILTERS = [...FILTERS_ALGS, ...FILTERS_EDGE, ...FILTERS_CORNER];
 const ADV = [
   {id:"flipped-e", k:"flipped_e", side:"e", label:"Flipnięte krawędzie", kind:"pos"},
   {id:"solved-e", k:"solved_e", side:"e", label:"Ułożone krawędzie", kind:"pos"},
@@ -6962,8 +7014,8 @@ const ADV = [
   {id:"memo-ltct", k:"memo_ltct", side:"c", label:"LTCT (parity + twist)", kind:"ltct"}];
 const POS_OPTS = {"flipped-e":['UB','UL','UR','DF','DL','DB','DR','FR','FL','BR','BL'], "solved-e":['UB','UL','UR','DF','DL','DB','DR','FR','FL','BR','BL'],
   "twisted-c":['UBR','UBL','UFL','DBR','DBL','DFL','DFR'], "solved-c":['UBR','UBL','UFL','DBR','DBL','DFL','DFR']};
-const SF = {flt:{}, parity:"any", float:"any", floatE:"any", bufE:"any", bufC:"any", adv:{}, logic:{}, results:[], job:null};
-function sfReset(){ FILTERS.forEach(f=>SF.flt[f.id]={mode:"any", exact:"", min:"", max:""}); SF.parity="any"; SF.float="any"; SF.floatE="any"; SF.bufE="any"; SF.bufC="any"; ADV.forEach(a=>{ SF.adv[a.id]=[]; SF.logic[a.id]="or"; }); }
+const SF = {flt:{}, algsExt:false, parity:"any", float:"any", floatE:"any", bufE:"any", bufC:"any", adv:{}, logic:{}, results:[], job:null};
+function sfReset(){ FILTERS.forEach(f=>SF.flt[f.id]={mode:"any", exact:"", min:"", max:""}); SF.algsExt=false; SF.parity="any"; SF.float="any"; SF.floatE="any"; SF.bufE="any"; SF.bufC="any"; ADV.forEach(a=>{ SF.adv[a.id]=[]; SF.logic[a.id]="or"; }); }
 sfReset();
 const letters = t => [...new Set(Object.values(state.scheme[t]))].sort();
 function advOptions(a){
@@ -6982,6 +7034,8 @@ function renderFilters(){
   const fr = f => { const s=SF.flt[f.id];
     return `<div class="frow" data-f="${f.id}"><div class="ftop"><label>${f.label}</label>${seg([["dow.","any"],["=","exact"],["od–do","range"]], s.mode)}</div>
       ${s.mode==="exact"?`<div class="fin one"><input type="number" min="${f.min}" max="${f.max}" data-k="exact" value="${s.exact}" placeholder="dokładnie"></div>`:s.mode==="range"?`<div class="fin"><input type="number" min="${f.min}" max="${f.max}" data-k="min" value="${s.min}" placeholder="min"><input type="number" min="${f.min}" max="${f.max}" data-k="max" value="${s.max}" placeholder="maks"></div>`:""}</div>`; };
+  $("fAlgs").innerHTML = FILTERS_ALGS.map(fr).join("") + `<div class="frow" data-o="algsExt"><div class="ftop"><label>Sposób liczenia algów</label>${seg([["podstawowy",false],["rozszerzony",true]], SF.algsExt)}</div>
+    <div class="small muted">${SF.algsExt ? "Z floatami i LTCT: 4 targety z innego bufora to 2 algi, a parity z twistem to 1 alg." : "Bez floatów i LTCT: 4 targety z innego bufora to włamanie, czyli 3 algi, a parity i twist to 2 algi."} 1 lub 2 flipy to 1 alg, 3 lub 4 to 2 algi; twisty tak samo, osobno.</div></div>`;
   $("fEdge").innerHTML = FILTERS_EDGE.map(fr).join("");
   $("fCorner").innerHTML = FILTERS_CORNER.map(fr).join("");
   $("fOther").innerHTML = `<div class="frow" data-o="parity"><div class="ftop"><label>Parity</label>${seg([["dow.","any"],["nie",false],["tak",true]], SF.parity)}</div></div>
@@ -6998,10 +7052,11 @@ function renderFilters(){
 }
 function bindFilters(){
   const onSeg = (root, fn) => root.addEventListener("click", e=>{ const b=e.target.closest(".seg button"); if(!b) return; fn(b, JSON.parse(b.dataset.v)); });
+  onSeg($("fAlgs"), (b,v)=>{ const f=b.closest("[data-f]"); if(f) SF.flt[f.dataset.f].mode=v; else SF.algsExt=v; renderFilters(); });
   onSeg($("fEdge"), (b,v)=>{ SF.flt[b.closest("[data-f]").dataset.f].mode=v; renderFilters(); });
   onSeg($("fCorner"), (b,v)=>{ SF.flt[b.closest("[data-f]").dataset.f].mode=v; renderFilters(); });
   onSeg($("fOther"), (b,v)=>{ SF[b.closest("[data-o]").dataset.o]=v; renderFilters(); });
-  for(const id of ["fEdge","fCorner"]) $(id).addEventListener("input", e=>{ const i=e.target; if(!i.dataset.k) return; SF.flt[i.closest("[data-f]").dataset.f][i.dataset.k] = i.value===""?"":+i.value; validateFilters(); });
+  for(const id of ["fAlgs","fEdge","fCorner"]) $(id).addEventListener("input", e=>{ const i=e.target; if(!i.dataset.k) return; SF.flt[i.closest("[data-f]").dataset.f][i.dataset.k] = i.value===""?"":+i.value; validateFilters(); });
   for(const id of ["advEdge","advCorner"]){
     const root=$(id);
     onSeg(root, (b,v)=>{ SF.logic[b.closest("[data-a]").dataset.a]=v; renderFilters(); });
@@ -7029,7 +7084,7 @@ function filtersToSpec(){
   const adv={};
   for(const a of ADV){ adv[a.k]=SF.adv[a.id].map(v=>tr(a,v)); adv[a.k+"_logic"]=SF.logic[a.id]; }
   adv.buffer_edge = SF.bufE==="any"?null:SF.bufE; adv.buffer_corner = SF.bufC==="any"?null:SF.bufC;
-  return {filters, parity: SF.parity==="any"?null:SF.parity, float: SF.float==="any"?null:SF.float, floatE: SF.floatE==="any"?null:SF.floatE, adv};
+  return {filters, algsExt: SF.algsExt, parity: SF.parity==="any"?null:SF.parity, float: SF.float==="any"?null:SF.float, floatE: SF.floatE==="any"?null:SF.floatE, adv};
 }
 function getConflict(){
   const cs=SF.flt.corners; let ex=null, lo=null, hi=null;
@@ -7045,12 +7100,12 @@ function validateFilters(){ const c=getConflict(); $("fConflict").textContent = 
 function collectPreset(name){ // zgodny z presetami BLD Scramble Generatora
   const filters={}; FILTERS.forEach(f=>{ filters[f.id]={...SF.flt[f.id]}; });
   const adv={}; ADV.forEach(a=>adv[a.id]=[...SF.adv[a.id]]);
-  return {name, filters, parity:SF.parity, nScrambles:$("sN").value, adv, logic:{...SF.logic}, advOpen:$("advBox").open, bufferEdge:SF.bufE, bufferCorner:SF.bufC, floatFilter:SF.float, floatFilterE:SF.floatE, scheme: state.scheme};
+  return {name, filters, algsExt:SF.algsExt, parity:SF.parity, nScrambles:$("sN").value, adv, logic:{...SF.logic}, advOpen:$("advBox").open, bufferEdge:SF.bufE, bufferCorner:SF.bufC, floatFilter:SF.float, floatFilterE:SF.floatE, scheme: state.scheme};
 }
 function applyPreset(d){
   sfReset();
   for(const f of FILTERS){ const s=(d.filters||{})[f.id]; if(s) SF.flt[f.id]={mode:s.mode||"any", exact:s.exact??"", min:s.min??"", max:s.max??""}; }
-  SF.parity = d.parity ?? "any"; SF.float = d.floatFilter ?? "any"; SF.floatE = d.floatFilterE ?? "any"; SF.bufE = d.bufferEdge ?? "any"; SF.bufC = d.bufferCorner ?? "any";
+  SF.algsExt = !!d.algsExt; SF.parity = d.parity ?? "any"; SF.float = d.floatFilter ?? "any"; SF.floatE = d.floatFilterE ?? "any"; SF.bufE = d.bufferEdge ?? "any"; SF.bufC = d.bufferCorner ?? "any";
   for(const a of ADV){ const vals=(d.adv||{})[a.id]||[]; SF.adv[a.id]=vals.map(v=>normTag(a,String(v))).filter(Boolean); if(d.logic && d.logic[a.id]) SF.logic[a.id]=d.logic[a.id]; }
   if(d.nScrambles) $("sN").value=d.nScrambles;
   if(d.advOpen) $("advBox").open=true;
@@ -7058,7 +7113,7 @@ function applyPreset(d){
 }
 function scrCard(it, i){
   const x=it.x, g=uf(featOf(it.scramble));
-  const tags = x ? [`K: ${x.edges}`, `R: ${x.corners}`, `flip ${x.flips} / twist ${x.twists}`, `cb ${x.breaks_e}/${x.breaks_c}`, `float ${x.floats_e||0}/${x.floats_c||0}`, `ułożone ${x.solved_e}/${x.solved_c}`, x.parity?(x.parity_buffer?"PARITY "+x.parity_buffer:"parity"):"bez parity"] : [];
+  const tags = x ? [...(x.algs ? [`algi ${x.algs.basic} (rozsz. ${x.algs.ext})`] : []), `K: ${x.edges}`, `R: ${x.corners}`, `flip ${x.flips} / twist ${x.twists}`, `cb ${x.breaks_e}/${x.breaks_c}`, `float ${x.floats_e||0}/${x.floats_c||0}`, `ułożone ${x.solved_e}/${x.solved_c}`, x.parity?(x.parity_buffer?"PARITY "+x.parity_buffer:"parity"):"bez parity"] : [];
   if(x && x.buf_info && x.buf_info.memoswap) tags.push("memoswap "+x.buf_info.memoswap);
   let ltct=""; if(x && x.ltct.length){ const m=schemeMaps(INTERNAL_SCHEME, state.scheme); ltct = x.ltct.map(c=>m.c(c[0])+m.c(c[1].toUpperCase()).toLowerCase()).join(" "); tags.push("LTCT "+ltct); }
   return `<div class="scard"><div><div class="s">${i+1}. ${esc(it.scramble)}</div><div class="meta">${howHtml(it.how)}${tags.map(t=>`<span class="tag">${esc(t)}</span>`).join("")}</div>${bufPanel(x)}

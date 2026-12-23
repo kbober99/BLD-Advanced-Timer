@@ -157,25 +157,60 @@ var Builder = (function(){
   }
   const cumulate = (list, w) => { let s=0; const c=list.map(t=>s+=w(t)); return {list, c, total:s}; };
   function draw(d){ const r=Math.random()*d.total; let a=0, b=d.c.length-1; while(a<b){ const m=(a+b)>>1; if(d.c[m]>r) b=m; else a=m+1; } return d.list[a]; }
+
+  /* ---------- liczba algów ---------- */
+  /** algi podstawowe (bez floatów i LTCT) wynikają wprost z układu: każdy cykl poza cyklem głównego bufora to włamanie (długość + 1 targetów) */
+  function basicAlgs(L){
+    let n=0, turned=L.fx.slice(1).reduce((a,b)=>a+b,0);
+    L.blocks.forEach((b,i)=>{ const len=b.bufs.length+b.n; if(!i) n+=len-1; else if(len>1) n+=len+1; else if(b.o) turned++; });
+    for(const c of L.cyc) n+=c.l+1;
+    return BLD.algsPart(n, turned, false);
+  }
+  const extAlgs = (type, L) => type==='c' ? BLD.algsPart(L.x.corners, L.x.twists, L.x.parity) : BLD.algsPart(L.x.edges, L.x.flips, false);
+
   const ALL = FACT[8]*Math.pow(3,7)*FACT[12]*Math.pow(2,11)/2;
-  /** plan dla filtra: p = szansa trafienia zwykłym losowaniem (exact=false: górne ograniczenie), p=0 = taki stan nie istnieje */
+  /** plan dla filtra: p = szansa trafienia zwykłym losowaniem (exact=false: górne ograniczenie), p=0 = taki stan nie istnieje.
+      Krawędzie losujemy w postaci po memoswapie; ich źródło zależy od rogów: parzystości permutacji i algów, które rogi już zużyły. */
   function plan(spec){
     const c=sidePlan('c', spec), e=sidePlan('e', spec);
-    // parzystość permutacji krawędzi (po memoswapie) musi zgadzać się z rogami
-    const E=[0,1].map(q=>cumulate(e.strata.filter(t=>t.eff===q), t=>t.w));
-    const K=cumulate(c.strata.filter(t=>E[t.eff].total>0), t=>t.w*E[t.eff].total);
-    return {spec, c, e, E, K, p:K.total/ALL, exact:!c.checks && !e.checks};
+    const FA=(spec.filters||{}).algs, useA=BLD.specActive({filters:{algs:FA}}), ext=!!spec.algsExt, fits=n=>BLD.matchF(n, FA);
+    const algs = ext ? extAlgs : (type, L)=>basicAlgs(L);
+    const edgeCond=BLD.specActive(e.part), sources=new Map();
+    let exact=!c.checks && !e.checks;
+    const source=t=>{
+      const par=t.L.par, sw=par ? BLD.swapPartner(t.L.x.parity_buffer) : '', sb=par ? BLD.swapPartner('UFR') : '';
+      const a=useA ? algs('c', t.L) : 0, mixed=useA && !ext && sw!==sb;
+      const key=[t.eff, a, mixed ? sw+'/'+sb : ''].join('|');
+      if(!sources.has(key)){
+        let d=cumulate(e.strata.filter(q=>q.eff===t.eff && (!useA || mixed || fits(a+algs('e', q.L)))), q=>q.w), src={d, basic:false, check:false};
+        if(mixed){
+          /* parity z innego bufora niż UFR: algi podstawowe liczą się po innym memoswapie niż reszta cech krawędzi, więc układ nie wyznacza obu naraz.
+             Losujemy z mniejszego z dwóch zbiorów (pasujące algi albo pasująca reszta), a drugi warunek sprawdzamy po wylosowaniu. */
+          const eff=sb ? 0 : 1, S=SIDES.e;
+          const b=cumulate(table('e').filter(L=>L.par===eff && fits(a+basicAlgs(L))).map(L=>({L, j:0, place:null, w:weight(S, L, NOREQ, 0, [], null)})), q=>q.w);
+          if(!d.total || !b.total) src.d={list:[], c:[], total:0};
+          else { if(b.total<d.total) src={d:b, basic:true}; src.check=!src.basic || edgeCond; if(src.check) exact=false; }
+        }
+        sources.set(key, src);
+      }
+      return sources.get(key);
+    };
+    for(const t of c.strata) t.src=source(t);
+    const K=cumulate(c.strata.filter(t=>t.src.d.total>0), t=>t.w*t.src.d.total);
+    return {spec, c, e, K, p:K.total/ALL, exact};
   }
-  /** jedna próba: facelety stanu pasującego do filtra albo null (odrzucone przez listę OR / LTCT) */
+  /** jedna próba: facelety stanu pasującego do filtra albo null (odrzucone przez warunek sprawdzany po wylosowaniu) */
   function attempt(P){
-    const t=draw(P.K), hc=sample(P.c.S, t, P.c.req, P.c.pairs);
+    const t=draw(P.K), src=t.src, hc=sample(P.c.S, t, P.c.req, P.c.pairs);
     if(P.c.checks && !BLD.featuresMatch(sideFeatures(hc), P.c.part)) return null;
-    let he=sample(P.e.S, draw(P.E[t.eff]), P.e.req, P.e.pairs);
-    if(P.e.checks && !BLD.featuresMatch(sideFeatures(he), P.e.part)) return null;
-    const sw = t.L.par ? BLD.swapPartner(t.L.x.parity_buffer) : '';
+    let he = src.basic ? sample(P.e.S, draw(src.d), NOREQ, []) : sample(P.e.S, draw(src.d), P.e.req, P.e.pairs);
+    if(!src.basic && P.e.checks && !BLD.featuresMatch(sideFeatures(he), P.e.part)) return null;
+    const sw = t.L.par ? BLD.swapPartner(src.basic ? 'UFR' : t.L.x.parity_buffer) : '';
     if(sw) he=BLD.swapHome(he, 'UF', sw);      // memoswap jest odwracalny: wracamy do prawdziwego ułożenia krawędzi
-    return BLD.faceletsFromHome(Object.assign({}, hc, he));
+    const home=Object.assign({}, hc, he);
+    if(src.check && !BLD.featuresMatch(BLD.scramblerFeatures(BLD.stickersFromHome(home)), P.spec)) return null;
+    return BLD.faceletsFromHome(home);
   }
-  return {plan, attempt, table, _:{SIDES, layouts, weight, sample, sideFeatures, NOREQ}};
+  return {plan, attempt, table, _:{SIDES, layouts, weight, sample, sideFeatures, basicAlgs, extAlgs, NOREQ}};
 })();
 if(typeof module!=='undefined') module.exports = Builder;

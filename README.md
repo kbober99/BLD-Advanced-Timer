@@ -10,7 +10,7 @@ Całość działa offline jako jeden plik `index.html`. Dane zapisują się tylk
 - Timer na spację z podziałem na memo i wykonanie. Po próbie otwiera się okno z czasem, przyciskami +2/DNF, powodem DNF, Twoim memo (pary, LTCT) i porównaniem z modelem.
 - Scramble random-state (cubejs, Kociemba) w orientacji WCA. Pod ręką masz siatkę scrambla i rozkład sukcesów.
 - MBLD: wynik (np. 8/10) podajesz po zatrzymaniu czasu, punkty liczone są według zasad WCA.
-- Scrambler z filtrami (targety, flipy, twisty, cycle breaki, parity, float bufora rogów, pary memo, LTCT) i presetami.
+- Scrambler z filtrami (liczba algów w wariancie podstawowym lub z floatami i LTCT, targety, flipy, twisty, cycle breaki, parity, float bufora rogów, pary memo, LTCT) i presetami.
 - Rzadkie filtry: gdy losowanie do skutku nie trafia, stan jest budowany od razu pod filtr z tym samym rozkładem. Każdy scramble pod filtr ma oznaczenie „wyszukany” albo „założony”.
 - Analiza segmentów (drzewo, pary, regresja), liczona na sesjach z timera i sesjach zaimportowanych.
 - Import i eksport: kopia zapasowa csTimera (.txt), CSV oraz pełna kopia w formacie JSON.

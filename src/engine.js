@@ -291,6 +291,19 @@ var BLD = (function(){
     return {corners:(s.corner_segments||[]).map(f), edges:(s.edge_segments||[]).map(f), parity_buffer:s.parity_buffer||'', memoswap:s.memoswap_pair||''};
   }
   function bufferInfo(st){ return segInfo(new Solve(st)); }
+  /* ===== liczba algów (zasady zawodnika) =====
+     targety/2 w górę (parity = ostatni pojedynczy target rogów) + flipy/2 w górę + twisty/2 w górę; flipów z twistami nie łączymy.
+     Podstawowa: bez floatów (inny bufor = włamanie) i bez LTCT, parity zawsze z UFR, więc krawędzie z memoswapem ustawionym dla UFR.
+     Rozszerzona: memo z floatami, a parity zabiera jeden twist (LTCT). */
+  const algsPart = (targets, turned, ltct) => Math.ceil(targets/2) + Math.ceil((turned - (ltct && turned ? 1 : 0))/2);
+  function algCounts(s){
+    const basic = (home, type, main) => { const m=memoType(home, type, [main], false); return {n:m.letters.length, a:algsPart(m.letters.length, inPlace(home, type, [main]).turned.length, false)}; };
+    const c = basic(homeMap(s.scrambled,'c'), 'c', 'UFR');
+    let he = homeMap(s.scrambled,'e');
+    const p = c.n%2 ? swapPartner('UFR') : ''; if(p) he = swapHome(he, 'UF', p);
+    return {basic: c.a + basic(he, 'e', 'UF').a,
+      ext: algsPart(s.memorized_edges.length, s.flips, false) + algsPart(s.memorized_corners.length, s.twists, !!s.parity)};
+  }
   /** cechy scramblera (generate_scrambles) dla stanu naklejek */
   function scramblerFeatures(st){
     const s = new Solve(st);
@@ -313,6 +326,7 @@ var BLD = (function(){
   function scramblerMatch(st, spec){
     const x = scramblerFeatures(st);
     if(!featuresMatch(x, spec)) return null;
+    x.algs = algCounts(x.s);
     x.buf_info = segInfo(x.s);
     delete x.s;
     return x;
@@ -335,6 +349,7 @@ var BLD = (function(){
     if(!matchF(x.floats_e, F.floats_e)) return false;
     if(!matchF(x.floats_c, F.floats_c)) return false;
     if(!checkSet(adv.flipped_e, s.flipped_groups, adv.flipped_e_logic)) return false;
+    if(F.algs!=null && !matchF(algCounts(s)[spec.algsExt ? 'ext' : 'basic'], F.algs)) return false;
     // twisty: porównujemy po grupie (UBR), nie po zorientowanej naklejce (BUR/RUB) — w oryginale filtr nigdy nie trafiał
     if(!checkSet(adv.twisted_c, s.flipped_groups.map(g=>GROUP_OF[g]||g), adv.twisted_c_logic)) return false;
     if(!checkSet(adv.solved_e, s.solved_groups, adv.solved_e_logic)) return false;
@@ -382,6 +397,6 @@ var BLD = (function(){
   /** krawędź, z którą UF zamienia się w memoswapie przy parity z danego bufora rogów ('' = bez memoswapu) */
   function swapPartner(parityBuffer){ const p=(OPTS.swap||{})[parityBuffer]; return p && GROUPS[p] && p!=='UF' ? p : ''; }
   return {SOLVED, KEYS, GROUPS, scrambleStickers, Solve, analyze, analyzeStickers, stickersFromFacelets, features,
-    scramblerFeatures, scramblerMatch, featuresMatch, memoType, inPlace, faceletsFromHome, stickersFromHome, swapPartner, swapHome, cw, GROUP_OF, BY_LETTER, CORNER_ORDER, EDGE_ORDER, bufferInfo, segInfo, setOptions, specActive, randomMoveScramble, MOVE_RE};
+    scramblerFeatures, scramblerMatch, featuresMatch, matchF, algsPart, algCounts, memoType, inPlace, faceletsFromHome, stickersFromHome, swapPartner, swapHome, cw, GROUP_OF, BY_LETTER, CORNER_ORDER, EDGE_ORDER, bufferInfo, segInfo, setOptions, specActive, randomMoveScramble, MOVE_RE};
 })();
 if(typeof module!=='undefined') module.exports = BLD;
