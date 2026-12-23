@@ -134,7 +134,7 @@ function memoHtml(f, opts){
 
 /* ===================== generator (worker) ===================== */
 const G = {worker:null, ready:false, jobs:new Map(), seq:0, mainThread:false};
-function workerSource(){ return ["src-cubejs","src-cubesolve","src-engine","src-worker"].map(id=>$(id).textContent).join("\n;\n"); }
+function workerSource(){ return ["src-cubejs","src-cubesolve","src-engine","src-builder","src-worker"].map(id=>$(id).textContent).join("\n;\n"); }
 function genStatus(text, cls){ const el=$("genStatus2"); el.textContent="Generator: "+text; el.className="status "+(cls||""); }
 function startWorker(){
   try{
@@ -156,9 +156,20 @@ function onWorkerMsg(m){
   if(m.type==="ready"){ G.ready=true; genStatus("gotowy", "ok"); for(const j of G.jobs.values()) sendJob(j); return; }
   const job = G.jobs.get(m.id); if(!job) return;
   if(m.type==="items"){ job.items.push(...m.items); job.onItems && job.onItems(m.items, job); }
-  else if(m.type==="progress"){ job.tries=m.tries; job.onProgress && job.onProgress(job); }
-  else if(m.type==="done"){ job.tries=m.tries; G.jobs.delete(m.id); job.onDone && job.onDone(job); }
+  else if(m.type==="progress"){ Object.assign(job, jobStats(m)); job.onProgress && job.onProgress(job); }
+  else if(m.type==="done"){ Object.assign(job, jobStats(m)); G.jobs.delete(m.id); job.onDone && job.onDone(job); }
   else if(m.type==="error"){ G.jobs.delete(m.id); job.onError ? job.onError(m.error) : toast("Błąd generatora: "+m.error, 4000); }
+}
+const jobStats = m => ({tries:m.tries, built:m.built, chance:m.chance, chanceExact:m.chanceExact, impossible:m.impossible});
+/* skąd wziął się scramble pod filtr: "found" = wyszukany (losowanie do skutku), "built" = założony (stan zbudowany od razu pod filtr) */
+const HOW = {found:["wyszukany","Wyszukany: losowe stany sprawdzane po kolei, aż któryś spełnił filtr"],
+  built:["założony","Założony: filtr jest rzadki, więc stan został zbudowany od razu pod niego. Każdy stan spełniający filtr jest tak samo prawdopodobny jak przy wyszukiwaniu"]};
+const howHtml = how => HOW[how] ? `<span class="how ${how}" title="${HOW[how][1]}">${HOW[how][0]}</span>` : "";
+/** „ok. 1 na 4 200 000” – znana dopiero, gdy generator przeszedł na budowanie */
+function chanceText(job){
+  if(!job.chance) return "";
+  const n=1/job.chance, k=n<100 ? 1 : Math.pow(10, Math.floor(Math.log10(n))-1), v=Math.round(n/k)*k;
+  return `szansa na taki scramble: ${job.chanceExact?"ok.":"mniej niż"} 1 na ${v<1e15 ? v.toLocaleString("pl-PL") : v.toExponential(1)}`;
 }
 function sendJob(job){
   if(job.sent) return; job.sent=true;
@@ -170,11 +181,11 @@ function sendJob(job){
     if(!G.jobs.has(job.id)) return;
     const t0=performance.now();
     try{
-      while(performance.now()-t0<30 && st.found<st.count && st.tries<st.maxTries){
+      while(performance.now()-t0<30 && !GenCore.finished(st)){
         const it=GenCore.search(st, 50); if(it.length){ st.found+=it.length; onWorkerMsg({type:"items", id:job.id, items:it}); } }
     }catch(e){ onWorkerMsg({type:"error", id:job.id, error:e.message}); return; }
-    onWorkerMsg({type:"progress", id:job.id, tries:st.tries});
-    if(st.found>=st.count || st.tries>=st.maxTries) onWorkerMsg({type:"done", id:job.id, tries:st.tries}); else setTimeout(step, 0);
+    onWorkerMsg(Object.assign({type:"progress", id:job.id}, GenCore.stats(st)));
+    if(GenCore.finished(st)) onWorkerMsg(Object.assign({type:"done", id:job.id}, GenCore.stats(st))); else setTimeout(step, 0);
   };
   setTimeout(step, 0);
 }
@@ -195,24 +206,24 @@ function refill(){
   const want = filterActive() ? 2 : 3;
   if(TS.job || TS.pool.length>=want) return;
   TS.job = genJob({count: want-TS.pool.length, spec: filterActive()?SET.filterSpec:null, rot:SET.rot,
-    onItems: items => { for(const it of items) TS.pool.push(it.scramble); if(!TS.scr && !isM(cur())) nextScramble(); },
+    onItems: items => { for(const it of items) TS.pool.push({s:it.scramble, how:it.how}); if(!TS.scr && !isM(cur())) nextScramble(); },
     onProgress: job => { if(!TS.scr && filterActive() && !isM(cur())) renderScramble(`Szukam scrambla pasującego do filtra… sprawdzono ${job.tries.toLocaleString("pl-PL")} stanów`); },
-    onDone: job => { TS.job=null; if(job.items.length===0 && filterActive()){ toast("Filtr: nic nie znaleziono w limicie prób — zmień filtry.", 4000); if(!TS.scr) renderScramble("Brak scrambli spełniających filtr (limit prób). Zmień filtr w zakładce Scrambler albo go wyłącz."); } else refill(); },
+    onDone: job => { TS.job=null; if(job.items.length===0 && filterActive()){ toast(job.impossible ? "Filtr jest sprzeczny: taki scramble nie istnieje." : "Filtr: nic nie znaleziono w limicie prób — zmień filtry.", 4000); if(!TS.scr) renderScramble(`${job.impossible ? "Żaden scramble nie spełnia tego filtra (warunki są sprzeczne)." : "Brak scrambli spełniających filtr (limit prób)."} Zmień filtr w zakładce Scrambler albo go wyłącz.`); } else refill(); },
     onError: e => { TS.job=null; toast("Błąd generatora: "+e, 4000); }});
 }
 function nextScramble(){
   if(isM(cur())) return;
   if(TS.scr) { TS.hist.push(TS.scr); if(TS.hist.length>50) TS.hist.shift(); }
-  if(TS.train && TS.train.i < TS.train.list.length){ TS.scr = {s:TS.train.list[TS.train.i++], src:"train"}; }
+  if(TS.train && TS.train.i < TS.train.list.length){ const it=TS.train.list[TS.train.i++]; TS.scr = {s:it.s, how:it.how, src:"train"}; }
   else {
     if(TS.train){ toast("Koniec listy treningowej — wracam do zwykłych scrambli."); TS.train=null; }
-    const s = TS.pool.shift();
-    TS.scr = s ? {s, src: filterActive()?"filter":"gen"} : null;
+    const it = TS.pool.shift();
+    TS.scr = it ? {s:it.s, how:it.how, src: filterActive()?"filter":"gen"} : null;
     if(!TS.scr && !G.ready && !TS.pool.length){ /* czekamy na generator */ }
   }
   refill(); renderScramble();
 }
-function prevScramble(){ if(!TS.hist.length) return; if(TS.scr && TS.scr.src!=="train") TS.pool.unshift(TS.scr.s); else if(TS.train && TS.scr) TS.train.i--; TS.scr=TS.hist.pop(); renderScramble(); }
+function prevScramble(){ if(!TS.hist.length) return; if(TS.scr && TS.scr.src!=="train") TS.pool.unshift({s:TS.scr.s, how:TS.scr.how}); else if(TS.train && TS.scr) TS.train.i--; TS.scr=TS.hist.pop(); renderScramble(); }
 function renderScramble(msg){
   const sess=cur(), el=$("scrText"), badge=$("scrBadge");
   $("evBadge").textContent = EV[sess.event]; $("evBadge").className = "evbadge"+(isM(sess)?" mbf":"");
@@ -221,6 +232,7 @@ function renderScramble(msg){
   let b="";
   if(TS.train && !isM(sess)) b += `<span class="fbadge train">Trening: ${TS.train.i}/${TS.train.list.length} · ${esc(TS.train.name)} <button class="linkbtn" id="trainStop" style="margin-left:4px">zakończ</button></span> `;
   if(filterActive()) b += `<span class="fbadge" title="Zmienisz w zakładce Scrambler">Filtr scrambli aktywny <button class="linkbtn" id="filterOff" style="margin-left:4px">wyłącz</button></span>`;
+  if(!isM(sess) && TS.scr && !msg) b += " "+howHtml(TS.scr.how);
   badge.innerHTML=b;
   const ts=$("trainStop"); if(ts) ts.onclick=()=>{ TS.train=null; TS.scr=null; nextScramble(); };
   const fo=$("filterOff"); if(fo) fo.onclick=()=>{ SET.filterOn=false; saveSet(); TS.scr=null; refill(); nextScramble(); renderScrUseNote(); };
@@ -280,23 +292,23 @@ function newMbldSet(){
   const sess=cur(); if(!isM(sess)) return;
   cancelJob(TS.mjob);
   const n=sess.opts.n||10;
-  TS.mset = {sess:sess.id, n, list:[]};
+  TS.mset = {sess:sess.id, n, list:[], how:[]};
   TS.mjob = genJob({count:n, spec: filterActive()?SET.filterSpec:null, rot:SET.rot,
-    onItems: items => { if(!TS.mset || TS.mset.sess!==sess.id) return; for(const it of items) if(TS.mset.list.length<n) TS.mset.list.push(it.scramble); renderScramble(); },
+    onItems: items => { if(!TS.mset || TS.mset.sess!==sess.id) return; for(const it of items) if(TS.mset.list.length<n){ TS.mset.list.push(it.scramble); TS.mset.how.push(it.how); } renderScramble(); },
     onDone: () => { TS.mjob=null; renderScramble(); }});
   renderScramble();
 }
-function scrListHtml(list, fails, withMemo){
+function scrListHtml(list, fails, withMemo, how){
   const fs = new Set(fails||[]);
   return `<ol class="scrlist">${list.map((s,i)=>{ let meta="";
     if(withMemo){ const f=uf(featOf(s)); if(f&&f.ok) meta=`<div class="meta"><code class="nota">${esc(f.notation)}</code> ${f.algorithms} alg${f.parity?" · parity":""} · ${esc(f.edge_pairs.join(" "))} | ${esc(f.corner_pairs.join(" "))}</div>`; }
-    return `<li class="${fs.has(i)?"fail":""}">${esc(s)}${fs.has(i)?` <span class="pill bad">nieułożona</span>`:""}${meta}</li>`; }).join("")}</ol>`;
+    return `<li class="${fs.has(i)?"fail":""}">${esc(s)}${fs.has(i)?` <span class="pill bad">nieułożona</span>`:""}${how&&how[i]?" "+howHtml(how[i]):""}${meta}</li>`; }).join("")}</ol>`;
 }
 function showMbldList(){
   const ms=TS.mset; if(!ms) return;
   const d=$("dlgList");
   d.innerHTML = `<div class="dlghead"><div><div class="small muted">MBLD — bieżący zestaw</div><h3>${ms.list.length}/${ms.n} scrambli</h3></div><button data-x>✕</button></div>
-    ${scrListHtml(ms.list)}
+    ${scrListHtml(ms.list, null, false, ms.how)}
     <div class="dlgfoot"><button data-copy>Kopiuj</button><button data-txt>Pobierz .txt</button><button data-print class="primary">Drukuj</button></div>`;
   d.querySelector("[data-x]").onclick=()=>closeDlg(d);
   d.querySelector("[data-copy]").onclick=async()=>{ await copyText(ms.list.map((s,i)=>`${i+1}. ${s}`).join("\n")); toast("Skopiowano"); };
@@ -362,7 +374,7 @@ function stopRun(ms){
   $("timerHint").textContent = "";
   const sess=cur();
   if(isM(sess)) openMbldResult({t:total, m:memo});
-  else { const sv={id:uid(), t:total, m:memo, p:0, d:Date.now(), s: TS.scr ? TS.scr.s : "", c:""}; addSolve3(sv); if(SET.postDlg) setTimeout(()=>postSolve(sess, sv), 0); }
+  else { const sv={id:uid(), t:total, m:memo, p:0, d:Date.now(), s: TS.scr ? TS.scr.s : "", c:""}; if(TS.scr && TS.scr.how) sv.g=TS.scr.how; addSolve3(sv); if(SET.postDlg) setTimeout(()=>postSolve(sess, sv), 0); }
 }
 function cancelRun(){ cancelAnimationFrame(TM.raf); setTimerState("idle"); timerEl().textContent="—"; $("timerSub").textContent="przerwano (bez zapisu)"; $("timerHint").textContent=""; }
 function renderTimerIdle(){
@@ -757,7 +769,7 @@ function openSolve(sess, sv){
           <label class="small muted" style="display:flex;gap:6px;align-items:center">czas <input type="text" id="sdT" value="${esc(fmt(sv.t))}" style="width:100px"></label>
           <label class="small muted" style="display:flex;gap:6px;align-items:center">memo <input type="text" id="sdM" value="${sv.m!=null?esc(fmt(sv.m)):""}" style="width:90px"></label></div>
         ${v===Infinity?dnfReasonHtml(sv):""}
-        <div class="pscr one" style="user-select:all">${esc(sv.s||"(brak scrambla)")}</div>
+        <div class="pscr one" style="user-select:all">${esc(sv.s||"(brak scrambla)")}</div>${sv.g?`<div style="margin-top:4px">${howHtml(sv.g)}</div>`:""}
         ${memoHtml(featOf(sv.s),{note:true})}${userMemoHtml(sv)}
         ${sv.s?`<div class="row" style="margin-top:6px"><button class="linkbtn" data-um>${sv.um?"Popraw moje memo":"Podaj moje memo"}</button></div>`:""}`;
     }
@@ -846,7 +858,7 @@ function startTraining(list, name){
 }
 function beginTraining(list, name){
   if(isM(cur())){ const t=DB.sessions.find(s=>!isM(s)); if(t) switchSession(t.id); }
-  TS.train={list, i:0, name}; TS.scr=null; showView("timer"); nextScramble(); toast(`Trening: ${list.length} scrambli w kolejce`);
+  TS.train={list: list.map(it=>typeof it==="string" ? {s:it} : it), i:0, name}; TS.scr=null; showView("timer"); nextScramble(); toast(`Trening: ${list.length} scrambli w kolejce`);
 }
 
 /* ===================== klawiatura i dotyk ===================== */
@@ -1106,7 +1118,8 @@ const FILTERS_CORNER = [
   {id:"floats_c", label:"Floaty", min:0, max:3},
   {id:"buf_tgt_ufr", label:"Targety UFR", min:0, max:12}, {id:"buf_tgt_ufl", label:"Targety UFL", min:0, max:12},
   {id:"buf_tgt_ubr", label:"Targety UBR", min:0, max:12}, {id:"buf_tgt_ubl", label:"Targety UBL", min:0, max:12}];
-const FILTERS = [...FILTERS_EDGE, ...FILTERS_CORNER];
+const FILTERS_ALGS = [{id:"algs", label:"Liczba algów", min:0, max:20}];
+const FILTERS = [...FILTERS_ALGS, ...FILTERS_EDGE, ...FILTERS_CORNER];
 const ADV = [
   {id:"flipped-e", k:"flipped_e", side:"e", label:"Flipnięte krawędzie", kind:"pos"},
   {id:"solved-e", k:"solved_e", side:"e", label:"Ułożone krawędzie", kind:"pos"},
@@ -1117,8 +1130,8 @@ const ADV = [
   {id:"memo-ltct", k:"memo_ltct", side:"c", label:"LTCT (parity + twist)", kind:"ltct"}];
 const POS_OPTS = {"flipped-e":['UB','UL','UR','DF','DL','DB','DR','FR','FL','BR','BL'], "solved-e":['UB','UL','UR','DF','DL','DB','DR','FR','FL','BR','BL'],
   "twisted-c":['UBR','UBL','UFL','DBR','DBL','DFL','DFR'], "solved-c":['UBR','UBL','UFL','DBR','DBL','DFL','DFR']};
-const SF = {flt:{}, parity:"any", float:"any", floatE:"any", bufE:"any", bufC:"any", adv:{}, logic:{}, results:[], job:null};
-function sfReset(){ FILTERS.forEach(f=>SF.flt[f.id]={mode:"any", exact:"", min:"", max:""}); SF.parity="any"; SF.float="any"; SF.floatE="any"; SF.bufE="any"; SF.bufC="any"; ADV.forEach(a=>{ SF.adv[a.id]=[]; SF.logic[a.id]="or"; }); }
+const SF = {flt:{}, algsExt:false, parity:"any", float:"any", floatE:"any", bufE:"any", bufC:"any", adv:{}, logic:{}, results:[], job:null};
+function sfReset(){ FILTERS.forEach(f=>SF.flt[f.id]={mode:"any", exact:"", min:"", max:""}); SF.algsExt=false; SF.parity="any"; SF.float="any"; SF.floatE="any"; SF.bufE="any"; SF.bufC="any"; ADV.forEach(a=>{ SF.adv[a.id]=[]; SF.logic[a.id]="or"; }); }
 sfReset();
 const letters = t => [...new Set(Object.values(state.scheme[t]))].sort();
 function advOptions(a){
@@ -1137,6 +1150,8 @@ function renderFilters(){
   const fr = f => { const s=SF.flt[f.id];
     return `<div class="frow" data-f="${f.id}"><div class="ftop"><label>${f.label}</label>${seg([["dow.","any"],["=","exact"],["od–do","range"]], s.mode)}</div>
       ${s.mode==="exact"?`<div class="fin one"><input type="number" min="${f.min}" max="${f.max}" data-k="exact" value="${s.exact}" placeholder="dokładnie"></div>`:s.mode==="range"?`<div class="fin"><input type="number" min="${f.min}" max="${f.max}" data-k="min" value="${s.min}" placeholder="min"><input type="number" min="${f.min}" max="${f.max}" data-k="max" value="${s.max}" placeholder="maks"></div>`:""}</div>`; };
+  $("fAlgs").innerHTML = FILTERS_ALGS.map(fr).join("") + `<div class="frow" data-o="algsExt"><div class="ftop"><label>Sposób liczenia algów</label>${seg([["podstawowy",false],["rozszerzony",true]], SF.algsExt)}</div>
+    <div class="small muted">${SF.algsExt ? "Z floatami i LTCT: 4 targety z innego bufora to 2 algi, a parity z twistem to 1 alg." : "Bez floatów i LTCT: 4 targety z innego bufora to włamanie, czyli 3 algi, a parity i twist to 2 algi."} 1 lub 2 flipy to 1 alg, 3 lub 4 to 2 algi; twisty tak samo, osobno.</div></div>`;
   $("fEdge").innerHTML = FILTERS_EDGE.map(fr).join("");
   $("fCorner").innerHTML = FILTERS_CORNER.map(fr).join("");
   $("fOther").innerHTML = `<div class="frow" data-o="parity"><div class="ftop"><label>Parity</label>${seg([["dow.","any"],["nie",false],["tak",true]], SF.parity)}</div></div>
@@ -1153,10 +1168,11 @@ function renderFilters(){
 }
 function bindFilters(){
   const onSeg = (root, fn) => root.addEventListener("click", e=>{ const b=e.target.closest(".seg button"); if(!b) return; fn(b, JSON.parse(b.dataset.v)); });
+  onSeg($("fAlgs"), (b,v)=>{ const f=b.closest("[data-f]"); if(f) SF.flt[f.dataset.f].mode=v; else SF.algsExt=v; renderFilters(); });
   onSeg($("fEdge"), (b,v)=>{ SF.flt[b.closest("[data-f]").dataset.f].mode=v; renderFilters(); });
   onSeg($("fCorner"), (b,v)=>{ SF.flt[b.closest("[data-f]").dataset.f].mode=v; renderFilters(); });
   onSeg($("fOther"), (b,v)=>{ SF[b.closest("[data-o]").dataset.o]=v; renderFilters(); });
-  for(const id of ["fEdge","fCorner"]) $(id).addEventListener("input", e=>{ const i=e.target; if(!i.dataset.k) return; SF.flt[i.closest("[data-f]").dataset.f][i.dataset.k] = i.value===""?"":+i.value; validateFilters(); });
+  for(const id of ["fAlgs","fEdge","fCorner"]) $(id).addEventListener("input", e=>{ const i=e.target; if(!i.dataset.k) return; SF.flt[i.closest("[data-f]").dataset.f][i.dataset.k] = i.value===""?"":+i.value; validateFilters(); });
   for(const id of ["advEdge","advCorner"]){
     const root=$(id);
     onSeg(root, (b,v)=>{ SF.logic[b.closest("[data-a]").dataset.a]=v; renderFilters(); });
@@ -1184,7 +1200,7 @@ function filtersToSpec(){
   const adv={};
   for(const a of ADV){ adv[a.k]=SF.adv[a.id].map(v=>tr(a,v)); adv[a.k+"_logic"]=SF.logic[a.id]; }
   adv.buffer_edge = SF.bufE==="any"?null:SF.bufE; adv.buffer_corner = SF.bufC==="any"?null:SF.bufC;
-  return {filters, parity: SF.parity==="any"?null:SF.parity, float: SF.float==="any"?null:SF.float, floatE: SF.floatE==="any"?null:SF.floatE, adv};
+  return {filters, algsExt: SF.algsExt, parity: SF.parity==="any"?null:SF.parity, float: SF.float==="any"?null:SF.float, floatE: SF.floatE==="any"?null:SF.floatE, adv};
 }
 function getConflict(){
   const cs=SF.flt.corners; let ex=null, lo=null, hi=null;
@@ -1200,12 +1216,12 @@ function validateFilters(){ const c=getConflict(); $("fConflict").textContent = 
 function collectPreset(name){ // zgodny z presetami BLD Scramble Generatora
   const filters={}; FILTERS.forEach(f=>{ filters[f.id]={...SF.flt[f.id]}; });
   const adv={}; ADV.forEach(a=>adv[a.id]=[...SF.adv[a.id]]);
-  return {name, filters, parity:SF.parity, nScrambles:$("sN").value, adv, logic:{...SF.logic}, advOpen:$("advBox").open, bufferEdge:SF.bufE, bufferCorner:SF.bufC, floatFilter:SF.float, floatFilterE:SF.floatE, scheme: state.scheme};
+  return {name, filters, algsExt:SF.algsExt, parity:SF.parity, nScrambles:$("sN").value, adv, logic:{...SF.logic}, advOpen:$("advBox").open, bufferEdge:SF.bufE, bufferCorner:SF.bufC, floatFilter:SF.float, floatFilterE:SF.floatE, scheme: state.scheme};
 }
 function applyPreset(d){
   sfReset();
   for(const f of FILTERS){ const s=(d.filters||{})[f.id]; if(s) SF.flt[f.id]={mode:s.mode||"any", exact:s.exact??"", min:s.min??"", max:s.max??""}; }
-  SF.parity = d.parity ?? "any"; SF.float = d.floatFilter ?? "any"; SF.floatE = d.floatFilterE ?? "any"; SF.bufE = d.bufferEdge ?? "any"; SF.bufC = d.bufferCorner ?? "any";
+  SF.algsExt = !!d.algsExt; SF.parity = d.parity ?? "any"; SF.float = d.floatFilter ?? "any"; SF.floatE = d.floatFilterE ?? "any"; SF.bufE = d.bufferEdge ?? "any"; SF.bufC = d.bufferCorner ?? "any";
   for(const a of ADV){ const vals=(d.adv||{})[a.id]||[]; SF.adv[a.id]=vals.map(v=>normTag(a,String(v))).filter(Boolean); if(d.logic && d.logic[a.id]) SF.logic[a.id]=d.logic[a.id]; }
   if(d.nScrambles) $("sN").value=d.nScrambles;
   if(d.advOpen) $("advBox").open=true;
@@ -1213,10 +1229,10 @@ function applyPreset(d){
 }
 function scrCard(it, i){
   const x=it.x, g=uf(featOf(it.scramble));
-  const tags = x ? [`K: ${x.edges}`, `R: ${x.corners}`, `flip ${x.flips} / twist ${x.twists}`, `cb ${x.breaks_e}/${x.breaks_c}`, `float ${x.floats_e||0}/${x.floats_c||0}`, `ułożone ${x.solved_e}/${x.solved_c}`, x.parity?(x.parity_buffer?"PARITY "+x.parity_buffer:"parity"):"bez parity"] : [];
+  const tags = x ? [...(x.algs ? [`algi ${x.algs.basic} (rozsz. ${x.algs.ext})`] : []), `K: ${x.edges}`, `R: ${x.corners}`, `flip ${x.flips} / twist ${x.twists}`, `cb ${x.breaks_e}/${x.breaks_c}`, `float ${x.floats_e||0}/${x.floats_c||0}`, `ułożone ${x.solved_e}/${x.solved_c}`, x.parity?(x.parity_buffer?"PARITY "+x.parity_buffer:"parity"):"bez parity"] : [];
   if(x && x.buf_info && x.buf_info.memoswap) tags.push("memoswap "+x.buf_info.memoswap);
   let ltct=""; if(x && x.ltct.length){ const m=schemeMaps(INTERNAL_SCHEME, state.scheme); ltct = x.ltct.map(c=>m.c(c[0])+m.c(c[1].toUpperCase()).toLowerCase()).join(" "); tags.push("LTCT "+ltct); }
-  return `<div class="scard"><div><div class="s">${i+1}. ${esc(it.scramble)}</div><div class="meta">${tags.map(t=>`<span class="tag">${esc(t)}</span>`).join("")}</div>${bufPanel(x)}
+  return `<div class="scard"><div><div class="s">${i+1}. ${esc(it.scramble)}</div><div class="meta">${howHtml(it.how)}${tags.map(t=>`<span class="tag">${esc(t)}</span>`).join("")}</div>${bufPanel(x)}
     ${g&&g.ok?`<div class="small muted" style="margin-top:4px">memo: ${esc(g.edge_pairs.join(" "))} <span class="muted">|</span> ${esc(g.corner_pairs.join(" "))}</div>`:""}</div>
     <div><button data-copy="${i}">kopiuj</button></div></div>`;
 }
@@ -1236,12 +1252,12 @@ function runScrList(){
   SF.results=[]; $("sRes").innerHTML=""; $("sBar").classList.remove("hidden"); $("sBar").firstElementChild.style.width="0%";
   ["sCopy","sTxt","sTrain"].forEach(id=>$(id).classList.add("hidden")); $("sCancel").classList.remove("hidden");
   const t0=Date.now();
-  const upd = job => { $("sCount").textContent = `${SF.results.length}/${n} scrambli · sprawdzono ${job.tries.toLocaleString("pl-PL")} stanów${active&&job.tries?` · trafienia ${(100*SF.results.length/job.tries).toFixed(2)}%`:""}`; $("sBar").firstElementChild.style.width=Math.round(100*SF.results.length/n)+"%"; };
+  const upd = job => { $("sCount").textContent = `${SF.results.length}/${n} scrambli · sprawdzono ${job.tries.toLocaleString("pl-PL")} stanów${active&&job.tries&&!job.built?` · trafienia ${(100*SF.results.length/job.tries).toFixed(2)}%`:""}${job.chance?" · "+chanceText(job):""}`; $("sBar").firstElementChild.style.width=Math.round(100*SF.results.length/n)+"%"; };
   SF.job = genJob({count:n, spec: active?spec:null, rot:$("sRot").checked, withInfo:true, maxTries: Math.max(200000, n*50000),
     onItems: (items, job) => { for(const it of items){ SF.results.push(it); $("sRes").insertAdjacentHTML("beforeend", scrCard(it, SF.results.length-1)); } upd(job); },
     onProgress: upd,
     onDone: job => { SF.job=null; upd(job); $("sCancel").classList.add("hidden"); if(SF.results.length) ["sCopy","sTxt","sTrain"].forEach(id=>$(id).classList.remove("hidden"));
-      $("sCount").textContent += ` · ${((Date.now()-t0)/1000).toFixed(1)} s` + (SF.results.length<n?" · limit prób — złagodź filtry":""); $("sBar").classList.add("hidden"); }});
+      $("sCount").textContent += ` · ${((Date.now()-t0)/1000).toFixed(1)} s` + (job.impossible?" · filtr jest sprzeczny: taki scramble nie istnieje":SF.results.length<n?" · limit prób — złagodź filtry":""); $("sBar").classList.add("hidden"); }});
   if(!G.ready) $("sCount").textContent="Ładowanie generatora…";
 }
 function renderScrUseNote(){
@@ -1355,7 +1371,7 @@ async function boot(){
   $("sCancel").onclick = () => { cancelJob(SF.job); SF.job=null; $("sCancel").classList.add("hidden"); $("sBar").classList.add("hidden"); if(SF.results.length) ["sCopy","sTxt","sTrain"].forEach(id=>$(id).classList.remove("hidden")); };
   $("sCopy").onclick = async () => { await copyText(SF.results.map(r=>r.scramble).join("\n")); toast("Skopiowano"); };
   $("sTxt").onclick = () => download(`bld_scrambles_${stamp()}.txt`, SF.results.map(r=>r.scramble).join("\n")+"\n");
-  $("sTrain").onclick = () => startTraining(SF.results.map(r=>r.scramble), "lista ze Scramblera");
+  $("sTrain").onclick = () => startTraining(SF.results.map(r=>({s:r.scramble, how:r.how})), "lista ze Scramblera");
   $("sRes").addEventListener("click", async e=>{ const b=e.target.closest("[data-copy]"); if(!b) return; await copyText(SF.results[+b.dataset.copy].scramble); b.textContent="✓"; setTimeout(()=>b.textContent="kopiuj",1200); });
   $("sUse").onclick = () => { if(filterActive()){ SET.filterOn=false; } else { const spec=filtersToSpec(); if(!BLD.specActive(spec)){ toast("Najpierw ustaw jakiś filtr."); return; } SET.filterSpec=spec; SET.filterOn=true; SET.filterUi=collectPreset("timer"); }
     saveSet(); TS.scr=null; TS.pool=[]; refill(); if(!isM(cur())) nextScramble(); else newMbldSet(); renderScrUseNote(); toast(SET.filterOn?"Filtr włączony w timerze":"Filtr w timerze wyłączony"); };

@@ -14,21 +14,50 @@ var GenCore = (function(){
     return {Y, suf, st: BLD.stickersFromFacelets(Z.asString())};
   }
   function solveToScramble(c){ return (Cube.inverse(c.Y.solve()) + (c.suf ? " "+c.suf : "")).trim(); }
-  /** przeszukuje do `budget` stanów; zwraca znalezione (z dopasowaniem do spec) */
+  /* Rzadkie filtry: po SEARCH_MISSES nietrafionych stanach z rzędu przestajemy losować do skutku i budujemy stan
+     od razu pod filtr (builder.js). Rozkład scrambli jest ten sam, zmienia się tylko szybkość. */
+  const SEARCH_MISSES = 5000, plans = new Map();
+  const planKey = spec => JSON.stringify([spec, BLD.setOptions().swap]);
+  function startBuilding(job){
+    const k = planKey(job.spec);
+    if(!plans.has(k)){ if(plans.size>=8) plans.delete(plans.keys().next().value); plans.set(k, Builder.plan(job.spec)); }
+    job.plan = plans.get(k); job.chance = job.plan.p; job.chanceExact = job.plan.exact;
+    if(!job.plan.p) job.impossible = true;
+  }
+  function build(job, budget){
+    const out = [];
+    for(let i=0; i<budget && job.found + out.length < job.count; i++){
+      job.tries++; job.built = (job.built||0) + 1;
+      const fl = Builder.attempt(job.plan); if(!fl) continue;
+      const x = BLD.scramblerMatch(BLD.stickersFromFacelets(fl), job.spec); if(!x) continue;
+      // Z = stan po powrocie do biało-zielonej orientacji; cofamy sufiks, żeby dostać stan dla solvera
+      const Y = Cube.fromString(fl), suf = job.rot ? SUFFIXES[Math.floor(Math.random()*SUFFIXES.length)] : "";
+      if(suf) Y.move(Cube.inverse(SUFFIX_EQ[suf]));
+      out.push({scramble: solveToScramble({Y, suf}), x, how:"built"});
+    }
+    return out;
+  }
+  const finished = job => job.found >= job.count || job.tries >= job.maxTries || !!job.impossible;
+  /** dane o postępie wysyłane do aplikacji */
+  const stats = job => ({tries:job.tries, found:job.found, built:job.built||0, chance:job.chance, chanceExact:job.chanceExact, impossible:!!job.impossible});
+  /** sprawdza do `budget` stanów; zwraca znalezione (how: "found" = wyszukany, "built" = założony) */
   function search(job, budget){
+    if(!job.plan && job.spec && BLD.specActive(job.spec) && ((job.misses||0) >= SEARCH_MISSES || plans.has(planKey(job.spec)))) startBuilding(job);
+    if(job.impossible) return [];
+    if(job.plan) return build(job, budget);
     const out = [];
     const active = BLD.specActive(job.spec);
     for(let i=0; i<budget && job.found + out.length < job.count; i++){
       job.tries++;
       const c = candidate(job.rot);
       let x = null;
-      if(active){ x = BLD.scramblerMatch(c.st, Object.assign({withBufInfo:true}, job.spec)); if(!x) continue; }
+      if(active){ x = BLD.scramblerMatch(c.st, Object.assign({withBufInfo:true}, job.spec)); if(!x){ job.misses = (job.misses||0) + 1; continue; } job.misses = 0; }
       else if(job.withInfo){ x = BLD.scramblerMatch(c.st, {withBufInfo:true}); }
-      out.push({scramble: solveToScramble(c), x});
+      out.push({scramble: solveToScramble(c), x, how: active ? "found" : ""});
     }
     return out;
   }
-  return {init, search, candidate, solveToScramble, SUFFIXES};
+  return {init, search, finished, stats, candidate, solveToScramble, SUFFIXES};
 })();
 
 if(typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope){
@@ -41,14 +70,14 @@ if(typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && se
       if(!job){ running = false; return; }
       const t0 = Date.now();
       try{
-        while(Date.now()-t0 < 60 && job.found < job.count && job.tries < job.maxTries){
+        while(Date.now()-t0 < 60 && !GenCore.finished(job)){
           const items = GenCore.search(job, 200);
           if(items.length){ job.found += items.length; postMessage({type:"items", id:job.id, items}); }
         }
       }catch(e){ postMessage({type:"error", id:job.id, error:String(e && e.message || e)}); jobs.delete(job.id); }
       if(jobs.has(job.id)){
-        postMessage({type:"progress", id:job.id, tries:job.tries, found:job.found});
-        if(job.found >= job.count || job.tries >= job.maxTries){ postMessage({type:"done", id:job.id, tries:job.tries, found:job.found}); jobs.delete(job.id); }
+        postMessage(Object.assign({type:"progress", id:job.id}, GenCore.stats(job)));
+        if(GenCore.finished(job)){ postMessage(Object.assign({type:"done", id:job.id}, GenCore.stats(job))); jobs.delete(job.id); }
       }
       setTimeout(step, 0);
     };
