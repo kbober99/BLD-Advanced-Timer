@@ -55,6 +55,8 @@ kbd{font:600 11px var(--mono);border:1px solid var(--line);border-bottom-width:2
 .scrtext.muted{font-weight:400;color:var(--muted);font-size:15px}
 .scrinfo{margin-top:8px;display:flex;justify-content:center}
 .fbadge{font-size:11.5px;padding:2px 8px;border-radius:99px;background:var(--accent-soft);color:var(--accent);border:1px solid var(--accent)}
+.how{font-size:11.5px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--muted);white-space:nowrap;cursor:help}
+.how.built{border:1px dashed var(--accent);color:var(--accent)}
 .fbadge.train{background:var(--good-soft);color:var(--good);border-color:var(--good)}
 .mbldbar{display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
 .mbldbar input{width:70px}

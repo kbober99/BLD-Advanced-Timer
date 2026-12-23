@@ -137,6 +137,7 @@ rep = {
   "/*@@CUBEJS@@*/": cube_js,
   "/*@@CUBESOLVE@@*/": solve_js,
   "/*@@ENGINE@@*/": rd("engine.js"),
+  "/*@@BUILDER@@*/": rd("builder.js"),
   "/*@@WORKER@@*/": rd("worker.js"),
   "/*@@ANA_JS@@*/": ana_js,
   "/*@@APP_JS@@*/": rd("app.js"),

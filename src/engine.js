@@ -121,6 +121,17 @@ var BLD = (function(){
     return {letters, segs, used, breaks, floats, fb};
   }
 
+  const TYPE_GROUPS = {e:GROUP_KEYS.filter(g=>g.length===2), c:GROUP_KEYS.filter(g=>g.length===3)};
+  /** klocki ułożone (bez głównych buforów) i obrócone w miejscu (bez buforów, z których zaczynaliśmy cykl) */
+  function inPlace(home, type, used){
+    const solved=[], turned=[];
+    for(const g of TYPE_GROUPS[type]){
+      if(GROUP_OF[home[g]]!==g) continue;
+      if(home[g]===g){ if(!BUFFERS.has(g)) solved.push(g); } else if(!used.includes(g)) turned.push(g);
+    }
+    return {solved, turned};
+  }
+
   class Solve {
     constructor(stickers, opts){
       opts = opts||{};
@@ -141,8 +152,7 @@ var BLD = (function(){
       this.flips=0; this.twists=0; this.flipped_groups=[];
       for(const g of GROUP_KEYS){
         const a = GROUPS[g].map(k=>SOLVED[k]), b = GROUPS[g].map(k=>this.scrambled[k]);
-        const sa=[...a].sort().join('|'), sb=[...b].sort().join('|');
-        if(sa===sb && a.join('|')!==b.join('|') && g!=='UF' && g!=='UFR'){ this.flipped_groups.push(g); if(a.length===2) this.flips++; else this.twists++; }
+        if(a.every(v=>b.includes(v)) && a.some((v,i)=>v!==b[i]) && g!=='UF' && g!=='UFR'){ this.flipped_groups.push(g); if(a.length===2) this.flips++; else this.twists++; }
       }
       const base = ['A','D','G','J','N','R','U'], out=[];
       for(const t of this.flipped_groups){
@@ -187,7 +197,7 @@ var BLD = (function(){
       this.parity_buffer = this.parity ? C.segs[C.segs.length-1].buffer : '';
       let he = homeMap(this.scrambled, 'e');
       this.memoswap_pair = '';
-      if(this.parity){ const p = (OPTS.swap||{})[this.parity_buffer]; if(p && GROUPS[p] && p!=='UF'){ he = swapHome(he, 'UF', p); this.memoswap_pair = 'UF-'+p; } }
+      if(this.parity){ const p = swapPartner(this.parity_buffer); if(p){ he = swapHome(he, 'UF', p); this.memoswap_pair = 'UF-'+p; } }
       const E = memoType(he, 'e', EDGE_ORDER, this.track);
       this.memorized_edges = E.letters; this.edge_breaks=E.breaks; this.edge_floats=E.floats; this._fb_e=E.fb;
       this.edge_segments=E.segs; this.edge_used=E.used;
@@ -196,14 +206,12 @@ var BLD = (function(){
       this.corner_memo_pairs = pairsOf(this.memorized_corners);
       this.memorized_edges_str = this.edge_memo_pairs.join('');
       // obrócone w miejscu: bez buforów, z których zaczynaliśmy cykl; krawędzie po memoswapie
-      const used = new Set([...C.used, ...E.used]);
-      const tw = (home, len) => GROUP_KEYS.filter(g=>g.length===len && !used.has(g) && !GROUPS[g].every(p=>home[p]===p) && GROUPS[g].every(p=>GROUP_OF[home[p]]===g));
-      const twC = new Set(tw(hc,3)), twE = new Set(tw(he,2));
+      const ic = inPlace(hc, 'c', C.used), ie = inPlace(he, 'e', E.used), twC = new Set(ic.turned), twE = new Set(ie.turned);
       this.flipped_groups = this.flipped_groups.filter(g=>{ const G=GROUP_OF[g]||g; return G.length===3 ? twC.has(G) : twE.has(G); });
       for(const g of twE) if(!this.flipped_groups.some(x=>(GROUP_OF[x]||x)===g)) this.flipped_groups.push(g);
       this.flips = this.flipped_groups.filter(g=>g.length===2).length; this.twists = this.flipped_groups.filter(g=>g.length===3).length;
       // ułożone (bez buforów, jak wcześniej) — krawędzie liczone po memoswapie
-      this.solved_groups = GROUP_KEYS.filter(g=>{ const h=g.length===3?hc:he; return !BUFFERS.has(g) && GROUPS[g].every(p=>h[p]===p); });
+      this.solved_groups = GROUP_KEYS.filter(g=>(g.length===3?ic:ie).solved.includes(g));
       this.solved_edges = this.solved_groups.filter(g=>g.length===2).length; this.solved_corners = this.solved_groups.filter(g=>g.length===3).length;
     }
     summary(){
@@ -303,45 +311,49 @@ var BLD = (function(){
   function checkSet(req, act, logic){ if(!req || !req.length) return true; const s=new Set(act); return logic==='and' ? req.every(x=>s.has(x)) : req.some(x=>s.has(x)); }
   /** spec = {filters:{edges:{...}|null,...}, parity:null|bool, float:null|false|'UFL'.., adv:{...}}; zwraca obiekt cech albo null */
   function scramblerMatch(st, spec){
-    const F = spec.filters||{}, adv = spec.adv||{};
-    const x = scramblerFeatures(st), s = x.s;
-    if(!matchF(x.edges, F.edges)) return null;
-    if(!matchF(x.corners, F.corners)) return null;
-    if(!matchF(x.flips, F.flips)) return null;
-    if(!matchF(x.twists, F.twists)) return null;
-    if((adv.memo_ltct||[]).length && !checkSet(adv.memo_ltct, x.ltct, adv.memo_ltct_logic)) return null;
-    if((adv.memo_e||[]).length){ if(s.edge_breaks!==0) return null; } else if(!matchF(s.edge_breaks, F.breaks_e)) return null;
-    if((adv.memo_c||[]).length || (adv.memo_ltct||[]).length){ if(s.corner_breaks!==0) return null; } else if(!matchF(s.corner_breaks, F.breaks_c)) return null;
-    if(!matchF(x.solved_e, F.solved_e)) return null;
-    if(!matchF(x.solved_c, F.solved_c)) return null;
-    if(spec.parity!=null && x.parity!==!!spec.parity) return null;
-    if(spec.float!=null){ if(spec.float===false){ if(x.corner_floated) return null; } else if(!x.corner_float_buffers.includes(spec.float)) return null; }
-    if(spec.floatE!=null){ if(spec.floatE===false){ if(x.edge_floated) return null; } else if(!x.edge_float_buffers.includes(spec.floatE)) return null; }
-    if(!matchF(x.floats_e, F.floats_e)) return null;
-    if(!matchF(x.floats_c, F.floats_c)) return null;
-    if(!checkSet(adv.flipped_e, s.flipped_groups, adv.flipped_e_logic)) return null;
+    const x = scramblerFeatures(st);
+    if(!featuresMatch(x, spec)) return null;
+    x.buf_info = segInfo(x.s);
+    delete x.s;
+    return x;
+  }
+  /** czy cechy z scramblerFeatures spełniają filtr (nie zmienia x) */
+  function featuresMatch(x, spec){
+    const F = spec.filters||{}, adv = spec.adv||{}, s = x.s;
+    if(!matchF(x.edges, F.edges)) return false;
+    if(!matchF(x.corners, F.corners)) return false;
+    if(!matchF(x.flips, F.flips)) return false;
+    if(!matchF(x.twists, F.twists)) return false;
+    if((adv.memo_ltct||[]).length && !checkSet(adv.memo_ltct, x.ltct, adv.memo_ltct_logic)) return false;
+    if((adv.memo_e||[]).length){ if(s.edge_breaks!==0) return false; } else if(!matchF(s.edge_breaks, F.breaks_e)) return false;
+    if((adv.memo_c||[]).length || (adv.memo_ltct||[]).length){ if(s.corner_breaks!==0) return false; } else if(!matchF(s.corner_breaks, F.breaks_c)) return false;
+    if(!matchF(x.solved_e, F.solved_e)) return false;
+    if(!matchF(x.solved_c, F.solved_c)) return false;
+    if(spec.parity!=null && x.parity!==!!spec.parity) return false;
+    if(spec.float!=null){ if(spec.float===false){ if(x.corner_floated) return false; } else if(!x.corner_float_buffers.includes(spec.float)) return false; }
+    if(spec.floatE!=null){ if(spec.floatE===false){ if(x.edge_floated) return false; } else if(!x.edge_float_buffers.includes(spec.floatE)) return false; }
+    if(!matchF(x.floats_e, F.floats_e)) return false;
+    if(!matchF(x.floats_c, F.floats_c)) return false;
+    if(!checkSet(adv.flipped_e, s.flipped_groups, adv.flipped_e_logic)) return false;
     // twisty: porównujemy po grupie (UBR), nie po zorientowanej naklejce (BUR/RUB) — w oryginale filtr nigdy nie trafiał
-    if(!checkSet(adv.twisted_c, s.flipped_groups.map(g=>GROUP_OF[g]||g), adv.twisted_c_logic)) return null;
-    if(!checkSet(adv.solved_e, s.solved_groups, adv.solved_e_logic)) return null;
-    if(!checkSet(adv.solved_c, s.solved_groups, adv.solved_c_logic)) return null;
-    if(!checkSet(adv.memo_e, s.edge_memo_pairs, adv.memo_e_logic)) return null;
-    if(!checkSet(adv.memo_c, s.corner_memo_pairs, adv.memo_c_logic)) return null;
-    if(adv.buffer_edge!=null && !!adv.buffer_edge!==x.uf_solved) return null;
-    if(adv.buffer_corner!=null && !!adv.buffer_corner!==x.ufr_solved) return null;
-    let bi=null;
+    if(!checkSet(adv.twisted_c, s.flipped_groups.map(g=>GROUP_OF[g]||g), adv.twisted_c_logic)) return false;
+    if(!checkSet(adv.solved_e, s.solved_groups, adv.solved_e_logic)) return false;
+    if(!checkSet(adv.solved_c, s.solved_groups, adv.solved_c_logic)) return false;
+    if(!checkSet(adv.memo_e, s.edge_memo_pairs, adv.memo_e_logic)) return false;
+    if(!checkSet(adv.memo_c, s.corner_memo_pairs, adv.memo_c_logic)) return false;
+    if(adv.buffer_edge!=null && !!adv.buffer_edge!==x.uf_solved) return false;
+    if(adv.buffer_corner!=null && !!adv.buffer_corner!==x.ufr_solved) return false;
     const BT = {buf_tgt_ufr:['corners','UFR'], buf_tgt_ufl:['corners','UFL'], buf_tgt_ubr:['corners','UBR'], buf_tgt_ubl:['corners','UBL'],
                 buf_tgt_uf:['edges','UF'], buf_tgt_ub:['edges','UB'], buf_tgt_ur:['edges','UR'], buf_tgt_ul:['edges','UL']};
     const needBuf = ['buf_alg_ufr','buf_alg_ufl','buf_alg_ubr','buf_alg_ubl', ...Object.keys(BT)].some(k=>F[k]!=null);
-    bi = segInfo(s);
     if(needBuf){
+      const bi = segInfo(s);
       const ba = name => { for(const e of bi.corners) if(e.buffer===name) return Math.floor((e.letters.length+1)/2); return 0; };
-      if(!matchF(ba('UFR'), F.buf_alg_ufr) || !matchF(ba('UFL'), F.buf_alg_ufl) || !matchF(ba('UBR'), F.buf_alg_ubr) || !matchF(ba('UBL'), F.buf_alg_ubl)) return null;  // stare presety (algi)
+      if(!matchF(ba('UFR'), F.buf_alg_ufr) || !matchF(ba('UFL'), F.buf_alg_ufl) || !matchF(ba('UBR'), F.buf_alg_ubr) || !matchF(ba('UBL'), F.buf_alg_ubl)) return false;  // stare presety (algi)
       const bt = (t, name) => { for(const e of bi[t]) if(e.buffer===name) return e.letters.length; return 0; };   // liczba targetów z danego bufora
-      for(const k in BT) if(F[k]!=null && !matchF(bt(BT[k][0], BT[k][1]), F[k])) return null;
+      for(const k in BT) if(F[k]!=null && !matchF(bt(BT[k][0], BT[k][1]), F[k])) return false;
     }
-    delete x.s;
-    x.buf_info = bi;
-    return x;
+    return true;
   }
   function specActive(spec){
     if(!spec) return false;
@@ -360,7 +372,16 @@ var BLD = (function(){
       out.push(m+dir[Math.floor(Math.random()*3)]); prev=last; last=m; }
     return out.join(' ');
   }
+  /** kostka z mapy „pozycja naklejki -> naklejka, która tam leży” (odwrotność homeMap): 54 facelety w kolejności URFDLB */
+  function faceletsFromHome(home){
+    const fl = [...FACE_AT];
+    for(const pos of EDGE_POS.concat(CORNER_POS)){ const lf=pos.map(i=>FACE_AT[i]); pos.forEach((i,j)=>{ fl[i] = home[keyOf(lf[j], lf)][0]; }); }
+    return fl.join('');
+  }
+  function stickersFromHome(home){ const o={}; for(const k of KEYS) o[k]=SOLVED[home[k]]; return o; }
+  /** krawędź, z którą UF zamienia się w memoswapie przy parity z danego bufora rogów ('' = bez memoswapu) */
+  function swapPartner(parityBuffer){ const p=(OPTS.swap||{})[parityBuffer]; return p && GROUPS[p] && p!=='UF' ? p : ''; }
   return {SOLVED, KEYS, GROUPS, scrambleStickers, Solve, analyze, analyzeStickers, stickersFromFacelets, features,
-    scramblerFeatures, scramblerMatch, bufferInfo, segInfo, setOptions, specActive, randomMoveScramble, MOVE_RE};
+    scramblerFeatures, scramblerMatch, featuresMatch, memoType, inPlace, faceletsFromHome, stickersFromHome, swapPartner, swapHome, cw, GROUP_OF, BY_LETTER, CORNER_ORDER, EDGE_ORDER, bufferInfo, segInfo, setOptions, specActive, randomMoveScramble, MOVE_RE};
 })();
 if(typeof module!=='undefined') module.exports = BLD;
