@@ -696,7 +696,11 @@ function renderStats(){
       ["ao12", fmt(ao12.cur), fmt(ao12.best), needFmt(needNext(vals,12,avgOf,ao12.best))]]);
   const srt=[...ok].sort((a,b)=>a-b), med = srt.length ? (srt.length%2 ? srt[(srt.length-1)/2] : (srt[srt.length/2-1]+srt[srt.length/2])/2) : null;
   $("tSum").innerHTML = `<table class="sttab sumtab"><thead><tr><th>Udane</th><th>Skuteczność</th><th>Śr. udanych</th><th>Mediana udanych</th></tr></thead>
-    <tbody><tr><td>${ok.length} / ${n}</td><td>${acc==null?"–":Math.round(acc*100)+"%"}</td><td>${fmt(avg(ok))}</td><td>${fmt(med)}</td></tr></tbody></table>`;
+    <tbody><tr><td>${ok.length} / ${n}</td><td>${acc==null?"–":Math.round(acc*100)+"%"}</td><td>${fmt(avg(ok))}</td><td>${fmt(med)}</td></tr></tbody></table>`
+    + (()=>{ const wm=sv.filter(s=>s.m!=null), wmOk=wm.filter(s=>s.p!==-1);
+        const mA=avg(wm.map(s=>s.m)), eA=avg(wm.map(s=>s.t-s.m)), mO=avg(wmOk.map(s=>s.m)), eO=avg(wmOk.map(s=>s.t-s.m));
+        return `<table class="sttab sumtab" style="margin-top:6px" title="Średnie z prób, w których zapisano czas memo"><thead><tr><th></th><th>Śr. memo</th><th>Śr. wykonanie</th><th>Próby z memo</th></tr></thead>
+        <tbody><tr><td>wszystkie</td><td>${fmt(mA)}</td><td>${fmt(eA)}</td><td>${wm.length}</td></tr><tr><td>udane</td><td>${fmt(mO)}</td><td>${fmt(eO)}</td><td>${wmOk.length}</td></tr></tbody></table>`; })();
   renderHist(ok, vals[n-1]);
 }
 let listLimit = 10;
