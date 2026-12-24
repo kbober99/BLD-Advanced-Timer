@@ -3,7 +3,9 @@
 
    data  = {v, file, at, palaces:[palace], pairs:{AC:{p,o,pd,od}}}      p = postać, o = obiekt, pd/od = szczegóły
    palace= {id, name, un, packs:[{id, label, cubes:[[{l,a}|null ×3], …]}]}   l = lokacja, a = akcja, un = niesklasyfikowane
-   plan  = {blocks:[{id,pal,pack,from,to}], memo:[id…], exec:[id…]}
+   plan  = {blocks:[{id,pal,pack,from,to}], memo:[id…], exec:[id…], cuts?}
+   cuts  = {m, e, x}: gdzie w próbie naciskasz spację. m / x = numery kafelków memo / układania, po których jest znacznik (true = po każdym),
+           e = znacznik na końcu memo. Brak cuts = domyślne znaczniki typu sesji.
    Plan wskazuje miejsca przez identyfikatory (pałac, paczka, numer kostki), nie przez kopie danych,
    więc ponowne wczytanie pliku nie psuje układów ani zapisanych prób. */
 var MB = (function(){
@@ -162,7 +164,39 @@ var MB = (function(){
   const count = plan => plan.blocks.reduce((a,b)=>a+size(b),0);
   const blockOf = (plan, id) => plan.blocks.find(b=>b.id===id);
   const newId = plan => { let i=1; while(blockOf(plan,"b"+i)) i++; return "b"+i; };
-  const copy = plan => ({blocks:plan.blocks.map(b=>({...b})), memo:[...plan.memo], exec:[...plan.exec]});
+  const copyCuts = c => ({m:c.m===true || [...c.m], e:c.e, x:c.x===true || [...c.x]});
+  const copy = plan => ({blocks:plan.blocks.map(b=>({...b})), memo:[...plan.memo], exec:[...plan.exec], ...(plan.cuts ? {cuts:copyCuts(plan.cuts)} : {})});
+
+  /* ---------- znaczniki spacji ---------- */
+  const CUT = {memo:"m", exec:"x"};
+  /** znaczniki po kolejnych kafelkach; po ostatnim nigdy (tam jest koniec memo albo koniec próby) */
+  const cutFlags = (v, len) => Array.from({length:len}, (_,i)=>i<len-1 && (v===true || (Array.isArray(v) && v.includes(i))));
+  const cutList = flags => flags.flatMap((on,i)=>on && i<flags.length-1 ? [i] : []);
+  /** Każda zmiana kolejności idzie tędy, żeby znaczniki zostały przy swoich miejscach. fn: [{id,cut}] -> [{id,cut}] */
+  function editRow(plan, row, fn){
+    const k=CUT[row], c=plan.cuts, f=c ? cutFlags(c[k], plan[row].length) : [];
+    const out=fn(plan[row].map((id,i)=>({id, cut:!!f[i]})));
+    plan[row]=out.map(x=>x.id); if(c && c[k]!==true) c[k]=cutList(out.map(x=>x.cut));
+  }
+  /** usuwa kafelki; znacznik usuniętego przechodzi na poprzedni, bo granica etapu zostaje */
+  const dropFrom = keep => items => { const out=[]; items.forEach((x,i)=>{ if(keep(x.id,i)) out.push(x); else if(x.cut && out.length) out[out.length-1].cut=true; }); return out; };
+  const insertAt = (at, ids) => items => { items.splice(at,0,...ids.map(id=>({id,cut:false}))); return items; };
+  const insertIds = (plan, row, at, ids) => editRow(plan, row, insertAt(at, ids));
+  /** nowa kolejność tych samych kafelków: znaczniki zostają na swoich pozycjach */
+  const setOrder = (plan, row, ids) => editRow(plan, row, items=>ids.map((id,i)=>({id, cut:!!(items[i] && items[i].cut)})));
+  const dropRepeats = plan => { const seen=new Set(); editRow(plan, "memo", dropFrom(id=>!seen.has(id) && seen.add(id))); };
+  function setCut(plan, row, i, on){
+    const f=cutFlags(plan.cuts[CUT[row]], plan[row].length); f[i]=on;
+    plan.cuts[CUT[row]] = f.slice(0,-1).every(Boolean) || cutList(f);
+  }
+  /** etapy między naciśnięciami spacji: [[{id, memo, n}…]…], n = które to przejście paczki */
+  function stages(plan, cuts){
+    const seen={}, m=cutFlags(cuts.m, plan.memo.length), x=cutFlags(cuts.x, plan.exec.length), out=[[]];
+    const add=(it, cut)=>{ out[out.length-1].push(it); if(cut) out.push([]); };
+    plan.memo.forEach((id,i)=>add({id, memo:true, n:seen[id]=(seen[id]||0)+1}, i===m.length-1 ? cuts.e : m[i]));
+    plan.exec.forEach((id,i)=>add({id, memo:false, n:1}, x[i]));
+    return out;
+  }
   function sortBlocks(plan, data){ // scramble idą w kolejności pałacu, niezależnie od kolejności memo i układania
     const ps=palaces(data), rank=b=>{ const i=ps.findIndex(p=>p.id===b.pal), j=i<0 ? -1 : ps[i].packs.findIndex(k=>k.id===b.pack); return [i<0?999:i, j<0?999:j, b.from]; };
     const r=new Map(plan.blocks.map(b=>[b.id,rank(b)]));
@@ -185,6 +219,11 @@ var MB = (function(){
     if(!out.blocks.length) return null;
     const pick=a=>(Array.isArray(a)?a:[]).map(x=>ids.get(x)).filter(Boolean);
     out.memo=pick(plan.memo); out.exec=[...new Set(pick(plan.exec))];
+    if(plan.cuts && typeof plan.cuts==="object"){
+      const src={memo:Array.isArray(plan.memo)?[...plan.memo]:[], exec:Array.isArray(plan.exec)?[...plan.exec]:[], cuts:{m:plan.cuts.m===true||[], e:!!plan.cuts.e, x:plan.cuts.x===true||[]}};
+      for(const row of ["memo","exec"]){ const k=CUT[row], v=plan.cuts[k]; if(v!==true) src.cuts[k]=cutList(cutFlags(v, src[row].length)); editRow(src, row, dropFrom((id,i)=>ids.has(id) && (row==="memo" || src.exec.indexOf(id)===i))); }
+      out.cuts=src.cuts;
+    }
     for(const b of out.blocks){ if(!out.memo.includes(b.id)) out.memo.push(b.id); if(!out.exec.includes(b.id)) out.exec.push(b.id); }
     return sortBlocks(out, data);
   }
@@ -200,14 +239,14 @@ var MB = (function(){
     const room=MAX_CUBES-count(plan); if(room<1) return null;
     const b={id:newId(plan), pal, pack, from, to:Math.min(to, from+room-1)}; at=at||{};
     plan.blocks.push(b);
-    plan.memo.splice(clampAt(at.memo,plan.memo.length),0,b.id); plan.exec.splice(clampAt(at.exec,plan.exec.length),0,b.id);
+    insertIds(plan, "memo", clampAt(at.memo,plan.memo.length), [b.id]); insertIds(plan, "exec", clampAt(at.exec,plan.exec.length), [b.id]);
     sortBlocks(plan,data); return b;
   }
   function removeBlock(plan, id){
-    plan.blocks=plan.blocks.filter(b=>b.id!==id); plan.memo=plan.memo.filter(x=>x!==id); plan.exec=plan.exec.filter(x=>x!==id);
+    plan.blocks=plan.blocks.filter(b=>b.id!==id); for(const row of ["memo","exec"]) editRow(plan, row, dropFrom(x=>x!==id));
   }
   /** usuwa jedno przejście memo; ostatnie przejście = paczka wypada z próby */
-  function removePass(plan, i){ const id=plan.memo[i]; if(plan.memo.filter(x=>x===id).length<2) removeBlock(plan,id); else plan.memo.splice(i,1); }
+  function removePass(plan, i){ const id=plan.memo[i]; if(plan.memo.filter(x=>x===id).length<2) removeBlock(plan,id); else editRow(plan, "memo", dropFrom((_,j)=>j!==i)); }
   /** nowy zakres paczki, przycięty do wolnych kostek i limitu; false = zakres koliduje z inną częścią paczki */
   function setRange(plan, data, id, from, to){
     const b=blockOf(plan,id), free=freeRanges(plan,data,b.pal,b.pack,b).find(r=>r[0]<=from && from<=r[1]); if(!free) return false;
@@ -216,7 +255,7 @@ var MB = (function(){
   function splitBlock(plan, data, id, first){ // pierwsza część: `first` kostek; druga trafia zaraz za pierwszą w obu kolejnościach
     const b=blockOf(plan,id); if(!(first>=1 && first<size(b))) return null;
     const n={id:newId(plan), pal:b.pal, pack:b.pack, from:b.from+first, to:b.to}; b.to=b.from+first-1; plan.blocks.push(n);
-    const after=a=>a.flatMap(x=>x===id ? [id,n.id] : [x]); plan.memo=after(plan.memo); plan.exec=after(plan.exec);
+    for(const row of ["memo","exec"]) editRow(plan, row, items=>items.flatMap(x=>x.id===id ? [{id,cut:false},{id:n.id,cut:x.cut}] : [x]));
     sortBlocks(plan,data); return n;
   }
   /** ustawia liczbę kostek: ubywa od końca, przybywa do pełnych paczek, potem kolejne paczki tego samego pałacu, potem następne pałace */
@@ -273,5 +312,5 @@ var MB = (function(){
   }
 
   return {MAX_CUBES, story, NONE, UNCL, readXlsx, buildData, importXlsx, summary, palaces, palaceOf, packOf, roomsOf, size, count, blockOf, copy, cubes, normPlan, freeRanges,
-    addBlock, removeBlock, removePass, setRange, splitBlock, setCount, makePlan, singlePlan, adoptPlan, blockName, rangeName, isMulti, cubeName};
+    addBlock, removeBlock, removePass, setRange, splitBlock, setCount, makePlan, singlePlan, adoptPlan, copyCuts, cutFlags, insertIds, setOrder, dropRepeats, setCut, stages, blockName, rangeName, isMulti, cubeName};
 })();

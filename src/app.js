@@ -34,7 +34,7 @@ function parseTime(v){ // "24.37", "1:02.5", "1:02:03.4" -> ms
 
 /* ===================== dane ===================== */
 const IDB_NAME="bld-timer", IDB_STORE="kv", SET_KEY="bld-timer-settings";
-const DEF_SET = {swap:{UFR:"UR", UFL:"UL", UBR:"", UBL:""}, hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, askMemoM:true, showImported:false, dnfCustom:[], postDlg:true, showNet:true, showHist:true, mbldPrep:true, mbldNet:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
+const DEF_SET = {swap:{UFR:"UR", UFL:"UL", UBR:"", UBL:""}, hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, askMemoM:true, showImported:false, dnfCustom:[], postDlg:true, showNet:true, showHist:true, mbldPrep:true, mbldNet:true, mbldStage:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
 let SET = Object.assign({}, DEF_SET);
 let DB = {v:1, sessions:[], cur:null, folders:[], pins:[], layouts:[], palace:null};
 function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(IDB_NAME,1); r.onupgradeneeded=()=>r.result.createObjectStore(IDB_STORE); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
@@ -310,7 +310,8 @@ function printList(list, title, names, note){
 
 /* ===================== MBLD: typy sesji, plan próby, zestaw scrambli =====================
    sess.opts = {n, kind, plan, set}: kind = typ sesji, plan = patrz mbld.js, set = [{k,s,how}] scramble przypięte do miejsc w pałacu.
-   DB.palace = wczytane pałace i pary (patrz mbld.js), DB.layouts = [{id,name,blocks,memo,exec}] zapisane układy. */
+   DB.palace = wczytane pałace i pary (patrz mbld.js), DB.layouts = [{id,name,…plan}] zapisane układy.
+   Próba (poza Single): sv.pl = plan ze znacznikami spacji, sv.sp = [ms od startu…] kolejnych naciśnięć w trakcie; ostatni etap kończy się na sv.t. */
 const KINDS = {
   single:{name:"Single", n:1, note:"jedna kostka zapamiętywana tak jak w multi"},
   pack:{name:"Paczka", n:10, note:"zwykle ok. 10 kostek, 5–10 minut"},
@@ -330,6 +331,30 @@ function planOf(sess){
   if(isSingle(sess) && o.plan && MB.count(o.plan)!==1){ const c=MB.cubes(o.plan)[0]; o.plan=MB.singlePlan(c.pal,c.pack,c.c); }
   if(!o.plan) o.plan=MB.makePlan(DB.palace, isSingle(sess) ? 1 : o.n||(KINDS[kindOf(sess)]||KINDS.pack).n);
   return o.plan;
+}
+/* ---- znaczniki spacji i etapy próby ---- */
+const defCuts = sess => ({m: SET.split && kindOf(sess)==="pack" ? true : [], e:!!SET.split, x:[]}); // paczka: po każdym przejściu, reszta: po memo
+const cutsOf = (sess, plan) => plan.cuts || defCuts(sess);
+const planWithCuts = sess => { const p=MB.copy(planOf(sess)); p.cuts=MB.copyCuts(cutsOf(sess,p)); return p; };
+/** etapy z nazwami: [{name, kind, cubes}], kind = first (pierwsze przejście) | rep (powtórka) | exec | mix */
+function stagesOf(plan, cuts){
+  const m=MB.isMulti(plan), st=MB.stages(plan, cuts);
+  return st.map(items=>{
+    const memo=items.filter(x=>x.memo), exec=items.filter(x=>!x.memo), parts=[];
+    if(memo.length===plan.memo.length) parts.push("Memo");
+    else { let last=""; for(const x of memo){ const label=x.n===1 ? "Memo" : x.n===2 ? "Powtórka" : `${x.n-1}. powtórka`, nm=chipName(MB.blockOf(plan,x.id),m); if(label===last) parts[parts.length-1]+=", "+nm; else parts.push(`${label} ${nm}`); last=label; } }
+    if(exec.length) parts.push(exec.length===plan.exec.length ? "Układanie" : `Układanie ${exec.map(x=>chipName(MB.blockOf(plan,x.id),m)).join(", ")}`);
+    return {name:parts.map((t,i)=>i ? t[0].toLowerCase()+t.slice(1) : t).join(" + "), cubes:items.reduce((a,x)=>a+MB.size(MB.blockOf(plan,x.id)),0),
+      kind: memo.length && exec.length ? "mix" : exec.length ? "exec" : memo.every(x=>x.n===1) ? "first" : memo.every(x=>x.n>1) ? "rep" : "mix"};
+  });
+}
+/** tabela międzyczasów; at = momenty naciśnięć spacji w trakcie próby (sv.sp), total = czas całej próby */
+function splitsHtml(pl, at, total){
+  const plan=pl && pl.cuts && Array.isArray(at) && at.length ? MB.normPlan(pl, DB.palace) : null; if(!plan) return "";
+  const st=stagesOf(plan, plan.cuts); if(st.length!==at.length+1 || (st.length===2 && plan.cuts.e)) return ""; // samo memo / wykonanie jest już w nagłówku
+  const end=[...at,total], time=st.map((_,i)=>end[i]-(i?end[i-1]:0)), sum=k=>st.reduce((a,s,i)=>a+(s.kind===k?time[i]:0),0), has=k=>st.some(s=>s.kind===k);
+  return `<table class="sttab spltab"><thead><tr><th>Etap</th><th>Czas</th><th>Na kostkę</th><th>Od startu</th></tr></thead><tbody>${st.map((s,i)=>`<tr><th>${esc(s.name)}</th><td class="num"><b>${fmt(time[i])}</b></td><td class="num">${fmt(time[i]/s.cubes)}</td><td class="num muted">${fmt(end[i])}</td></tr>`).join("")}</tbody></table>
+    ${has("first") && has("rep") && !st.some(s=>s.kind==="mix") ? `<p class="note">Pierwsze przejścia razem <b>${fmt(sum("first"))}</b>, powtórki razem <b>${fmt(sum("rep"))}</b>.</p>` : ""}`;
 }
 const wcaLimit = n => Math.min(60, 10*n);
 const filterSig = () => JSON.stringify(filterActive() ? SET.filterSpec : null);
@@ -382,7 +407,7 @@ function renderMbldBar(sess, el){ // środek paska scrambla w sesji MBLD
     el.className="scrtext one"; el.textContent=ms.list[0]; fitLine(el); renderNet(ms.list[0]); return;
   }
   el.className="scrtext muted";
-  el.innerHTML=`<div class="mbsum"><span>Memo: <b>${esc(orderText(plan,plan.memo))}</b></span><span>Układanie: <b>${esc(orderText(plan,plan.exec))}</b></span></div>`;
+  el.innerHTML=`<div class="mbsum"><span>Memo: <b>${esc(orderText(plan,plan.memo))}</b></span><span>Układanie: <b>${esc(orderText(plan,plan.exec))}</b></span><span>Etapy: <b>${MB.stages(plan,cutsOf(sess,plan)).length}</b></span></div>`;
 }
 
 /* ---- pałac: wczytywanie pliku ---- */
@@ -422,7 +447,7 @@ function openPrep(){
     <div id="prTip" class="prtip"></div>
     <div id="prOrd"></div>
     <div id="prPop" class="prpop hidden"></div>
-    <div class="dlgfoot"><span class="small muted" style="flex:1">${one?"":"Paczki przeciągasz do rzędów kolejności. Kliknięcie paczki w rzędzie otwiera zakres kostek i powtórki."}</span><button data-ok class="primary">Gotowe (Enter)</button></div>`;
+    <div class="dlgfoot"><span class="small muted" style="flex:1">${one?"":"Paczki przeciągasz do rzędów kolejności. Kliknięcie paczki w rzędzie otwiera zakres kostek i powtórki, a kliknięcie między paczkami wstawia spację."}</span><button data-ok class="primary">Gotowe (Enter)</button></div>`;
   renderPrep(); openDlg(d); d.querySelector("[data-ok]").focus(); d.scrollTop=0;
 }
 function prepChanged(){ syncSet(); renderPrep(); }
@@ -501,21 +526,26 @@ function prepOrder(plan){
   const chip=(id,row,i)=>{ const b=MB.blockOf(plan,id), k=MB.packOf(DB.palace,b.pal,b.pack), bad=!k || b.to>k.cubes.length; let pass="";
     if(row==="memo"){ seen[id]=(seen[id]||0)+1; if(tot[id]>1) pass=`<small>${seen[id]}. raz</small>`; }
     return `<button class="prchip${bad?" bad":""}" style="--h:${packHue(b.pal,b.pack)}" data-drag="${row}" data-i="${i}" data-b="${id}" title="${bad?"Tego miejsca nie ma we wczytanym pliku. ":""}${plCubes(MB.size(b))}. Przeciągnij albo użyj strzałek ← →, kliknij, żeby edytować">${bad?"⚠ ":""}${esc(chipName(b,m))}${pass}</button>`; };
-  const rep=plan.memo.length>plan.blocks.length;
+  const rep=plan.memo.length>plan.blocks.length, cuts=cutsOf(cur(),plan), stages=stagesOf(plan,cuts);
+  const cut=(row,i,on,after)=>`<button class="prcut${on?" on":""}" data-cut="${row}" data-i="${i}" aria-pressed="${on}" aria-label="Spacja ${esc(after)}" title="${on?`Tu naciskasz spację (${esc(after)}). Kliknij, żeby usunąć`:`Kliknij, żeby naciskać tu spację (${esc(after)})`}">${on?"␣":"+"}</button>`;
+  const line=row=>{ const f=MB.cutFlags(cuts[row==="memo"?"m":"x"],plan[row].length), last=plan[row].length-1;
+    return plan[row].map((x,i)=>chip(x,row,i)+(i<last ? cut(row,i,f[i],`po kafelku ${i+1}`) : row==="memo" ? cut("end",0,cuts.e,"na końcu memo") : `<span class="prcut on fix" title="Ostatnia spacja kończy próbę">koniec</span>`)).join(""); };
   $("prOrd").innerHTML=`<div class="prhead"><h4>Zapamiętywanie</h4><span class="spacer"></span><button class="linkbtn" data-rep title="Dopisuje na końcu jeszcze jedno przejście wszystkich paczek">+ powtórz wszystkie</button>${rep?`<button class="linkbtn" data-norep>usuń powtórki</button>`:""}</div>
-    <div class="prrow" data-rowbox="memo">${plan.memo.map((x,i)=>chip(x,"memo",i)).join("")}</div>
+    <div class="prrow" data-rowbox="memo">${line("memo")}</div>
     <div class="prhead"><h4>Układanie</h4><span class="spacer"></span><button class="linkbtn" data-as>jak memo</button><button class="linkbtn" data-rev>odwróć</button></div>
-    <div class="prrow" data-rowbox="exec">${plan.exec.map((x,i)=>chip(x,"exec",i)).join("")}</div>`;
+    <div class="prrow" data-rowbox="exec">${line("exec")}</div>
+    <div class="prhead"><h4>Etapy</h4><span class="small muted">znacznik <span class="prcut on fix">␣</span> to miejsce, w którym naciskasz spację, a timer zapisuje etap</span><span class="spacer"></span><button class="linkbtn" data-cuts="pass">po każdym przejściu</button><button class="linkbtn" data-cuts="memo">tylko po memo</button><button class="linkbtn" data-cuts="all">wszędzie</button></div>
+    <ol class="prstages">${stages.map(s=>`<li>${esc(s.name)}</li>`).join("")}</ol>`;
 }
 /* ---- zapisane układy ---- */
 const layShape = p => JSON.stringify([p.memo,p.exec].map(a=>a.map(id=>{ const b=MB.blockOf(p,id); return [b.pal,b.pack,b.from,b.to]; })));
 function prepLayouts(plan){
-  const now=layShape(plan);
-  $("prLay").innerHTML=`<span class="small muted">Układy:</span>${DB.layouts.map(l=>`<span class="prl${layShape(l)===now?" on":""}"><button data-lay="${esc(l.id)}" title="${plCubes(MB.count(l))}">${esc(l.name)}</button><button data-laymore="${esc(l.id)}" aria-label="Opcje układu ${esc(l.name)}">⋯</button></span>`).join("")}<button class="linkbtn" data-laysave>zapisz obecny układ…</button>`;
+  const shape=layShape(plan), cuts=JSON.stringify(cutsOf(cur(),plan)), same=l=>layShape(l)===shape && JSON.stringify(cutsOf(cur(),l))===cuts;
+  $("prLay").innerHTML=`<span class="small muted">Układy:</span>${DB.layouts.map(l=>`<span class="prl${same(l)?" on":""}"><button data-lay="${esc(l.id)}" title="${plCubes(MB.count(l))}">${esc(l.name)}</button><button data-laymore="${esc(l.id)}" aria-label="Opcje układu ${esc(l.name)}">⋯</button></span>`).join("")}<button class="linkbtn" data-laysave>zapisz obecny układ…</button>`;
 }
 function saveLayout(){
   const name=(prompt("Nazwa układu:", "")||"").trim().slice(0,60); if(!name) return;
-  const p=MB.copy(planOf(cur())), old=DB.layouts.find(l=>l.name.toLowerCase()===name.toLowerCase());
+  const p=planWithCuts(cur()), old=DB.layouts.find(l=>l.name.toLowerCase()===name.toLowerCase());
   if(old){ if(!confirm(`Układ „${old.name}” już istnieje. Zastąpić go obecnym?`)) return; Object.assign(old,p,{name}); } else DB.layouts.push({id:uid(), name, ...p});
   saveDB(); renderPrep(); toast(`Zapisano układ „${name}”`);
 }
@@ -523,7 +553,7 @@ function layoutMenu(id, el){
   const l=DB.layouts.find(x=>x.id===id); if(!l) return;
   const p=prepPop(el, `<div class="spmhead">${esc(l.name)}</div><button data-a="over">Zastąp obecnym układem</button><button data-a="ren">Zmień nazwę…</button><button data-a="del" class="danger">Usuń układ</button>`);
   p.onclick=e=>{ const a=e.target.closest("[data-a]"); if(!a) return;
-    if(a.dataset.a==="over"){ if(!confirm(`Zastąpić układ „${l.name}” obecnym?`)) return; Object.assign(l, MB.copy(planOf(cur()))); }
+    if(a.dataset.a==="over"){ if(!confirm(`Zastąpić układ „${l.name}” obecnym?`)) return; Object.assign(l, planWithCuts(cur())); }
     if(a.dataset.a==="ren"){ const n=(prompt("Nazwa układu:", l.name)||"").trim().slice(0,60); if(!n) return; l.name=n; }
     if(a.dataset.a==="del"){ if(!confirm(`Usunąć układ „${l.name}”?`)) return; DB.layouts=DB.layouts.filter(x=>x!==l); }
     saveDB(); renderPrep(); };
@@ -545,7 +575,7 @@ function blockMenu(id, el, passAt){
     if(!MB.setRange(plan,DB.palace,id,f,t)){ toast("Te kostki są już w innej części tej paczki"); return; } if(b.to<t) toast(`Zakres skrócony do ${b.from}–${b.to}, dalsze kostki są zajęte albo przekraczają limit`); prepChanged(); };
   p.querySelectorAll("[data-r]").forEach(i=>i.onchange=range);
   p.onclick=e=>{ const a=e.target.closest("[data-a]"); if(!a) return;
-    if(a.dataset.a==="rep") plan.memo.push(id);
+    if(a.dataset.a==="rep") MB.insertIds(plan, "memo", plan.memo.length, [id]);
     if(a.dataset.a==="pass") MB.removePass(plan, passAt);
     if(a.dataset.a==="split") MB.splitBlock(plan, DB.palace, id, Math.ceil(s/2));
     if(a.dataset.a==="del") MB.removeBlock(plan, id);
@@ -598,7 +628,7 @@ function prepDrag(e, src){
     if(kind==="card"){
       const pack=src.closest("[data-card]").dataset.card, used=plan.blocks.filter(b=>b.pal===PR.pal && b.pack===pack);
       if(MB.freeRanges(plan,DB.palace,PR.pal,pack).length) return addWhole(pack, {[drop.row]:drop.i});
-      if(drop.row==="memo") plan.memo.splice(drop.i,0,...used.map(b=>b.id)); // cała paczka już jest w próbie: to powtórka
+      if(drop.row==="memo") MB.insertIds(plan, "memo", drop.i, used.map(b=>b.id)); // cała paczka już jest w próbie: to powtórka
       else return toast("Ta paczka jest już w kolejności układania");
     } else moveChip(plan[kind], +src.dataset.i, drop.i);
     prepChanged();
@@ -628,10 +658,15 @@ function bindPrep(){
       const mine=plan.blocks.filter(b=>b.pal===PR.pal && b.pack===pack); if(mine.length===plan.blocks.length) return toast("Próba musi mieć przynajmniej jedną paczkę");
       mine.forEach(b=>MB.removeBlock(plan,b.id)); return prepChanged(); }
     if(x=q(".prcells [data-c]")){ if(isSingle(cur())) return pickCubes(x.closest("[data-card]").dataset.card,+x.dataset.c,+x.dataset.c); if(x.dataset.b) return blockMenu(x.dataset.b, x); return pickCubes(x.closest("[data-card]").dataset.card,+x.dataset.c,+x.dataset.c); }
+    if(x=q("[data-cut]")){
+      if(!plan.cuts) plan.cuts=defCuts(cur());
+      const row=x.dataset.cut, i=x.dataset.i, on=x.getAttribute("aria-pressed")!=="true"; if(row==="end") plan.cuts.e=on; else MB.setCut(plan,row,+i,on);
+      prepChanged(); if(!e.detail){ const c=d.querySelector(`[data-cut="${row}"][data-i="${i}"]`); if(c) c.focus(); } return; } // z klawiatury: zostań na znaczniku
+    if(x=q("[data-cuts]")){ const v=x.dataset.cuts; plan.cuts={m: v==="memo" ? [] : true, e:true, x: v==="all" ? true : []}; return prepChanged(); }
     if(x=q(".prchip")) return blockMenu(x.dataset.b, x, x.dataset.drag==="memo" ? +x.dataset.i : null);
-    if(q("[data-rep]")){ const once=[...new Set(plan.memo)]; plan.memo.push(...once); return prepChanged(); }
-    if(q("[data-norep]")){ plan.memo=[...new Set(plan.memo)]; return prepChanged(); }
-    if(q("[data-as]")){ plan.exec=[...new Set(plan.memo)]; return prepChanged(); }
+    if(q("[data-rep]")){ const once=[...new Set(plan.memo)]; MB.insertIds(plan, "memo", plan.memo.length, once); return prepChanged(); }
+    if(q("[data-norep]")){ MB.dropRepeats(plan); return prepChanged(); }
+    if(q("[data-as]")){ MB.setOrder(plan, "exec", [...new Set(plan.memo)]); return prepChanged(); }
     if(q("[data-rev]")){ plan.exec.reverse(); return prepChanged(); }
     if(x=q("[data-lay]")){ const l=DB.layouts.find(z=>z.id===x.dataset.lay); if(l){ cur().opts.plan=MB.copy(l); PR.pal=null; prepChanged(); } return; }
     if(x=q("[data-laymore]")) return layoutMenu(x.dataset.laymore, x);
@@ -770,7 +805,7 @@ function createMbldSession(fid){
 function enterSession(id){ switchSession(id); autoPrep(); }
 
 /* ===================== timer ===================== */
-const TM = {st:"idle", t0:0, memo:null, holdT:null, raf:null, lastSolveId:null};
+const TM = {st:"idle", t0:0, memo:null, run:null, holdT:null, raf:null, lastSolveId:null};
 const timerEl = () => $("timer");
 function setTimerState(st){ TM.st=st; const el=timerEl(); el.className="timer "+(st==="holding"?"holding":st==="ready"?"ready":st==="running"?"running":"");
   document.body.classList.toggle("solving", st==="running" || st==="ready");
@@ -796,8 +831,9 @@ function release(){
   else if(TM.st==="stopped"){ setTimerState("idle"); }
 }
 function startRun(){
-  TM.t0=performance.now(); TM.memo=null; setTimerState("running");
-  $("timerHint").textContent = SET.split ? "spacja = koniec memo" : "dowolny klawisz = stop";
+  const sess=cur(); TM.t0=performance.now(); TM.memo=null; TM.run=null; setTimerState("running");
+  if(isM(sess) && !isSingle(sess)){ const plan=planWithCuts(sess); TM.run={plan, stages:stagesOf(plan,plan.cuts), at:[]}; renderStage(); }
+  else $("timerHint").textContent = SET.split ? "spacja = koniec memo" : "dowolny klawisz = stop";
   const tick = () => { if(TM.st!=="running") return; const ms=performance.now()-TM.t0; timerEl().textContent = fmtRun(ms); if(isM(cur())) mbldLimitHint(ms); TM.raf=requestAnimationFrame(tick); };
   TM.raf=requestAnimationFrame(tick);
 }
@@ -806,9 +842,23 @@ function fmtRun(ms){
   if(TM.st==="running"){ if(u==="none") return "układanie"; if(u==="sec") return fmt(ms,{noCs:true}); if(u==="tenth"){ const s=fmt(ms); return s.slice(0,-1); } }
   return fmt(ms);
 }
-function mbldLimitHint(ms){ if(isSingle(cur())) return; const lim=wcaLimit(cur().opts.n||10)*60000; if(ms>lim) $("timerHint").innerHTML=`<span class="warn">przekroczony limit ${lim/60000} min</span>`; }
+function mbldLimitHint(ms){ if(isSingle(cur())) return; const lim=wcaLimit(cur().opts.n||10)*60000; if(ms>lim && !$("timerHint").querySelector(".stlim")) $("timerHint").insertAdjacentHTML("beforeend", `<span class="stlim warn">przekroczony limit ${lim/60000} min</span>`); }
+/** próba MBLD: co robisz teraz i co po następnej spacji */
+function renderStage(){
+  const {stages,at}=TM.run, i=at.length, next=stages[i+1];
+  $("timerHint").innerHTML = SET.mbldStage ? `<span class="stnow">${esc(stages[i].name)}</span><span class="stnext">spacja = ${next ? esc(next.name[0].toLowerCase()+next.name.slice(1)) : "koniec próby"}</span>` : "";
+  $("timerSub").textContent = SET.mbldStage && i ? `${stages[i-1].name} ${fmt(at[i-1]-(i>1?at[i-2]:0))}` : "";
+}
+function hitStage(now){
+  const r=TM.run; if(r.at.length===r.stages.length-1){ stopRun(now); return; }
+  r.at.push(Math.round(now));
+  const cut=r.plan.cuts, memoEnd=MB.cutFlags(cut.m,r.plan.memo.length).filter(Boolean).length+1;
+  if(cut.e && r.at.length===memoEnd) TM.memo=now;
+  renderStage();
+}
 function hitDuringRun(){
   const now=performance.now()-TM.t0;
+  if(TM.run){ hitStage(now); return; }
   if(SET.split && TM.memo==null){ TM.memo=now; $("timerSub").textContent = "memo "+fmt(now); $("timerHint").textContent="dowolny klawisz = stop"; return; }
   stopRun(now);
 }
@@ -820,7 +870,7 @@ function stopRun(ms){
   $("timerHint").textContent = "";
   const sess=cur();
   if(isSingle(sess)) saveSingle({t:total, m:memo});
-  else if(isM(sess)) openMbldResult({t:total, m:memo});
+  else if(isM(sess)) openMbldResult({t:total, m:memo, plan:TM.run.plan, sp:TM.run.at});
   else { const sv={id:uid(), t:total, m:memo, p:0, d:Date.now(), s: TS.scr ? TS.scr.s : "", c:""}; if(TS.scr && TS.scr.how) sv.g=TS.scr.how; addSolve3(sv); if(SET.postDlg) setTimeout(()=>postSolve(sess, sv), 0); }
 }
 function cancelRun(){ cancelAnimationFrame(TM.raf); setTimerState("idle"); timerEl().textContent="—"; $("timerSub").textContent="przerwano (bez zapisu)"; $("timerHint").textContent=""; }
@@ -1110,7 +1160,7 @@ function analyzeInAnalyzer(sv){
 /* ===================== MBLD: wynik po ułożeniu ===================== */
 function openMbldResult(r){
   const sess=cur(), ms=TS.mset, n = sess.opts.n||10;
-  const list = ms && ms.sess===sess.id && ms.ready===ms.n ? ms.list.slice() : [], plan=MB.copy(planOf(sess)), names=cubeNames(plan);
+  const list = ms && ms.sess===sess.id && ms.ready===ms.n ? ms.list.slice() : [], plan=r.plan, names=cubeNames(plan);
   const lim = wcaLimit(n)*60000;
   const st = {fail:new Set(), ok:n};
   const d=$("dlgMbld");
@@ -1119,6 +1169,7 @@ function openMbldResult(r){
     d.innerHTML = `<div class="dlghead"><div><div class="small muted">MBLD — wpisz wynik</div>
         <div class="bigres ${dnf?"dnf":""}">${okN}/${n} <span style="font-size:22px">${fmt(r.t)}</span></div>
         <div class="small muted">${r.m!=null?`memo ${fmt(r.m)} · wykonanie ${fmt(r.t-r.m)} · `:""}punkty ${pts}${dnf?" · <b class='warn'>DNF</b> (mniej niż 2 kostki albo punkty &lt; 0)":""}${r.t>lim?` · <span class="warn">przekroczony limit ${lim/60000} min — wg WCA wynik liczy się na moment limitu</span>`:""}</div></div></div>
+      ${splitsHtml(plan, r.sp, r.t)}
       <div class="row" style="margin-top:12px;gap:10px">
         <label class="ctl">Ułożone kostki <input type="number" id="mOk" min="0" max="${n}" value="${okN}" style="width:90px"></label>
         <span class="note" style="margin:0">albo kliknij kostki, które <b>nie</b> zostały ułożone (zapamiętane do analizy):</span>
@@ -1131,7 +1182,7 @@ function openMbldResult(r){
     okIn.oninput=()=>{ const v=Math.max(0,Math.min(n, Math.round(+okIn.value||0))); st.ok=v; if(st.fail.size!==n-v) st.fail.clear(); draw(); const o=d.querySelector("#mOk"); o.focus(); o.setSelectionRange(o.value.length,o.value.length); };
     d.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{ const i=+b.dataset.c; st.fail.has(i)?st.fail.delete(i):st.fail.add(i); st.ok=n-st.fail.size; draw(); });
     const save = (dnfAll) => {
-      const sv = {id:uid(), t:r.t, m:r.m, p: dnfAll?-1:0, d:Date.now(), s:list, n, ok: st.ok, fail: st.fail.size===n-st.ok && st.fail.size ? [...st.fail].sort((a,b)=>a-b) : (st.ok===n?[]:null), c: d.querySelector("#mCmt").value||"", over: r.t>lim || undefined, pl:plan};
+      const sv = {id:uid(), t:r.t, m:r.m, p: dnfAll?-1:0, d:Date.now(), s:list, n, ok: st.ok, fail: st.fail.size===n-st.ok && st.fail.size ? [...st.fail].sort((a,b)=>a-b) : (st.ok===n?[]:null), c: d.querySelector("#mCmt").value||"", over: r.t>lim || undefined, pl:plan, sp: r.sp.length ? r.sp : undefined};
       closeDlg(d); afterAttempt(sess, sv); if(kindOf(sess)==="pack") autoPrep();
     };
     d.querySelector("[data-save]").onclick=()=>save(false);
@@ -1507,6 +1558,7 @@ function openSolve(sess, sv){
       const r=mbldRes(sv), fails=new Set(sv.fail||[]);
       body = `<div class="bigres ${r.dnf?"dnf":""}">${esc(mbldStr(sv))}</div>
         <div class="small muted">${fmtDate(sv.d)}${r.known?` · punkty ${r.pts} · ${fmt(sv.t/r.n)} / kostkę`:""}${sv.m!=null?` · memo ${fmt(sv.m)} · wykonanie ${fmt(sv.t-sv.m)}`:""}${sv.over?` · <span class="warn">po limicie czasu</span>`:""}</div>
+        ${splitsHtml(sv.pl, sv.sp, sv.t)}
         <div class="row" style="margin-top:12px;gap:10px;align-items:flex-end">
           ${one?"":`<label class="ctl">Ułożone <input type="number" id="sdOk" min="0" max="${r.n}" value="${r.ok??""}" style="width:80px"></label>
           <label class="ctl">z <input type="number" id="sdN" min="2" max="200" value="${r.n}" style="width:80px"></label>`}
@@ -1541,6 +1593,7 @@ function openSolve(sess, sv){
     const um=d.querySelector("[data-um]"); if(um) um.onclick=()=>{ closeDlg(d); askMemo(sess, sv, ()=>openSolve(sess, sv)); };
     d.querySelector("[data-save]").onclick=()=>{
       const t=parseTime(d.querySelector("#sdT").value); if(t==null||Number.isNaN(t)){ toast("Nie rozumiem czasu"); return; }
+      if(sv.sp && sv.sp.length && t<sv.sp[sv.sp.length-1]){ toast("Czas próby nie może być krótszy niż ostatni międzyczas"); return; }
       sv.t=t; sv.c=d.querySelector("#sdC").value;
       if(one) setSingle(sv, !d.querySelector("#sdDnf").checked);
       else if(M){ const n=Math.max(2,Math.round(+d.querySelector("#sdN").value||sv.n)); const okv=d.querySelector("#sdOk").value; sv.n=n; sv.ok= okv===""?null:Math.max(0,Math.min(n,Math.round(+okv))); sv.p=d.querySelector("#sdDnf").checked?-1:0;
@@ -2095,7 +2148,7 @@ function renderDnfSet(){
 function renderSettings(){ renderDnfSet(); for(const b of ["UFR","UFL","UBR","UBL"]) $("sw"+b).value = SET.swap[b]||"";
   $("setTheme").value=document.documentElement.dataset.theme||"dim"; $("setAskMemo").checked=!!SET.askMemo; $("setAskMemoM").checked=!!SET.askMemoM; $("setShowImp").checked=!!SET.showImported;
   $("setUiFont").value=SET.uiFont; $("setTimerFont").value=SET.timerFont; $("setTimerSize").value=SET.timerSize; $("setScrFont").value=SET.scrFont; $("setScrSize").value=SET.scrSize;
-  $("setHold").value=SET.hold; $("setUpdate").value=SET.update; $("setSplit").value=SET.split?"1":"0"; $("setHide").value=SET.hideUi?"1":"0"; $("setRot").value=SET.rot?"1":"0"; $("setReveal").value=SET.reveal?"1":"0"; $("setPostDlg").value=SET.postDlg?"1":"0"; $("setPrep").value=SET.mbldPrep?"1":"0"; renderPalaceInfo(); $("setShowNet").value=SET.showNet?"1":"0"; $("setShowHist").value=SET.showHist?"1":"0";
+  $("setHold").value=SET.hold; $("setUpdate").value=SET.update; $("setSplit").value=SET.split?"1":"0"; $("setHide").value=SET.hideUi?"1":"0"; $("setRot").value=SET.rot?"1":"0"; $("setReveal").value=SET.reveal?"1":"0"; $("setPostDlg").value=SET.postDlg?"1":"0"; $("setPrep").value=SET.mbldPrep?"1":"0"; $("setStage").value=SET.mbldStage?"1":"0"; renderPalaceInfo(); $("setShowNet").value=SET.showNet?"1":"0"; $("setShowHist").value=SET.showHist?"1":"0";
 }
 function bindSettings(){
   const on=(id,fn)=>$(id).addEventListener("change", ()=>{ fn($(id).value); saveSet(); });
@@ -2105,7 +2158,7 @@ function bindSettings(){
   on("setHide", v=>SET.hideUi=v==="1");
   on("setRot", v=>{ SET.rot=v==="1"; $("sRot").checked=SET.rot; TS.pool=[]; refill(); });
   on("setReveal", v=>{ SET.reveal=v==="1"; renderLast(); });
-  on("setPostDlg", v=>SET.postDlg=v==="1"); on("setPrep", v=>SET.mbldPrep=v==="1");
+  on("setPostDlg", v=>SET.postDlg=v==="1"); on("setPrep", v=>SET.mbldPrep=v==="1"); on("setStage", v=>SET.mbldStage=v==="1");
   on("setShowNet", v=>{ SET.showNet=v==="1"; applyWidgets(); }); on("setShowHist", v=>{ SET.showHist=v==="1"; applyWidgets(); });
   $("tWidgets").addEventListener("click", e=>{ const b=e.target.closest("[data-wx]"); if(!b) return; SET[b.dataset.wx]=false; saveSet(); applyWidgets(); toast("Ukryto — przywrócisz w Ustawieniach → Timer"); });
   applyWidgets();

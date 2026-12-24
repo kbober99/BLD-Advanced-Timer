@@ -404,6 +404,14 @@ dialog.dlgprep{width:min(1080px,calc(100vw - 24px))}
 .prchip{position:relative;display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border:none;border-radius:6px;background:hsl(var(--h) 45% 42%);color:#fff;font:700 14px var(--mono);cursor:grab;touch-action:none;user-select:none}
 .prchip small{font:500 11px system-ui,sans-serif}
 .prchip.bad{background:var(--bad-soft);color:var(--bad)}
+.prcut{flex:none;min-width:26px;height:30px;padding:0 6px;border:1px dashed var(--line);border-radius:6px;background:none;color:var(--muted);font:600 13px/1 var(--mono);display:inline-flex;align-items:center;justify-content:center}
+.prcut.on{border:1px solid var(--accent);background:var(--accent-soft);color:var(--accent)}
+.prcut.fix{cursor:default} .prhead .prcut{height:20px;min-width:20px;padding:0 4px}
+.prrow .prcut.fix{font:600 11.5px system-ui,sans-serif}
+.prstages{margin:0;padding:0;list-style:none;counter-reset:st;display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px}
+.prstages li{counter-increment:st} .prstages li::before{content:counter(st) ". ";color:var(--muted)}
+.spltab{max-width:560px;margin-top:10px}
+.stnow,.stnext,.stlim{display:block} .stnow{font-size:20px;font-weight:600;color:var(--ink)} .stnext{margin-top:4px;font-size:14px} .stlim{margin-top:8px}
 .prbef::before,.praft::before{content:"";position:absolute;top:-3px;bottom:-3px;width:3px;border-radius:2px;background:var(--accent)}
 .prbef::before{left:-5px} .praft::before{right:-5px}
 .prghost{position:fixed;z-index:40;pointer-events:none;opacity:.9;background:hsl(var(--h) 45% 42%);color:#fff;padding:5px 12px}
