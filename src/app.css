@@ -13,10 +13,53 @@ kbd{font:600 11px var(--mono);border:1px solid var(--line);border-bottom-width:2
 
 /* układ timera */
 .tview{display:grid;grid-template-columns:340px 1fr;min-height:calc(100vh - 54px)}
-.tside{border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0;max-height:calc(100vh - 54px);position:sticky;top:54px}
-.sessbar{display:flex;gap:6px;padding:12px 12px 8px}
-.sessbar select{flex:1;min-width:0}
-.sessbar button{padding:5px 9px}
+.tside{border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0;max-height:calc(100vh - 54px);position:sticky;top:54px;z-index:5}
+.sessbar{display:flex;gap:6px;padding:12px 12px 8px;position:relative;z-index:15}
+.sessbar > button{padding:5px 9px}
+.sessbar .sesssel{flex:1;min-width:0;display:flex;align-items:center;gap:8px;text-align:left}
+.sesssel .ssname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sesssel .sscar{color:var(--muted);font-size:11px}
+.spn{font:11.5px var(--mono);color:var(--muted)}
+/* panel listy sesji z folderami */
+.sesspanel{position:fixed;width:min(440px,calc(100vw - 24px));display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.28);overflow:hidden}
+.sesspanel.hidden{display:none}
+.sphead{display:flex;gap:6px;padding:10px}
+.sphead input{flex:1;min-width:0}
+.sphead button,.spsel button{white-space:nowrap;padding:4px 10px}
+.spsel{display:flex;align-items:center;gap:10px;padding:6px 10px;background:var(--accent-soft);font-size:12.5px}
+.spsel.hidden{display:none}
+.splist{flex:1;overflow-y:auto;min-height:80px;padding:0 6px 8px;user-select:none}
+.sphd{font-size:11px;color:var(--muted);padding:8px 6px 4px;border-radius:6px}
+.sprow,.spfold{position:relative;display:flex;align-items:center;gap:8px;padding:4px 4px 4px 8px;border-radius:6px;cursor:pointer;font-size:13px}
+.sprow:hover,.spfold:hover{background:var(--chip)}
+.sprow.cur{background:var(--accent-soft);font-weight:600}
+.sprow.sel{background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+.spname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.spfold{font-weight:600}
+.spcar{color:var(--muted);font-size:11px;width:10px;transition:transform .12s}
+.spfold.open .spcar{transform:rotate(90deg)}
+.spkids{margin-left:13px;padding-left:6px;border-left:1px solid var(--line)}
+.spkids:empty{display:none}
+.spmore{border:none;background:none;color:var(--muted);padding:0 6px;line-height:1.4;opacity:0}
+.sprow:hover .spmore,.spfold:hover .spmore,.spmore:focus-visible{opacity:1}
+@media (hover:none){ .spmore{opacity:1} }
+.spmonth{font-size:11px;color:var(--muted);padding:6px 8px 2px}
+.spempty{font-size:12px;color:var(--muted);padding:6px 8px;border-radius:6px}
+.spfoot{border-top:1px solid var(--line);padding:7px 12px;font-size:12px;color:var(--muted)}
+.spfoot.hidden{display:none}
+.dragging{opacity:.45}
+.dinto{background:var(--accent-soft)!important;box-shadow:inset 0 0 0 2px var(--accent)}
+.dbef::after,.daft::after{content:"";position:absolute;left:4px;right:4px;height:2px;border-radius:2px;background:var(--accent);pointer-events:none}
+.sphd.dbef{position:relative}
+.dbef::after{top:-1px}
+.daft::after{bottom:-1px}
+.spmenu{position:fixed;z-index:30;min-width:190px;max-width:300px;max-height:min(420px,calc(100vh - 16px));overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.3);padding:4px}
+.spmenu.hidden{display:none}
+.spmenu button{display:block;width:100%;text-align:left;border:none;background:none;border-radius:5px;padding:6px 10px;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.spmenu button:hover:not(:disabled){background:var(--chip)}
+.spmenu button:disabled{opacity:.45;cursor:default}
+.spmhead{font-size:11px;color:var(--muted);padding:5px 10px}
+.spghost{position:fixed;left:-400px;top:0;background:var(--accent);color:#fff;border-radius:6px;padding:5px 10px;font-size:13px}
 .sessopts{padding:0 12px 10px;display:flex;flex-direction:column;gap:6px;border-bottom:1px solid var(--line)}
 .sessopts .row{gap:6px}
 .sessopts input[type=text]{flex:1;min-width:0}
