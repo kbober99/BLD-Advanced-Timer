@@ -34,9 +34,9 @@ function parseTime(v){ // "24.37", "1:02.5", "1:02:03.4" -> ms
 
 /* ===================== dane ===================== */
 const IDB_NAME="bld-timer", IDB_STORE="kv", SET_KEY="bld-timer-settings";
-const DEF_SET = {swap:{UFR:"UR", UFL:"UL", UBR:"", UBL:""}, hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, showImported:false, dnfCustom:[], postDlg:true, showNet:true, showHist:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
+const DEF_SET = {swap:{UFR:"UR", UFL:"UL", UBR:"", UBL:""}, hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, showImported:false, dnfCustom:[], postDlg:true, showNet:true, showHist:true, mbldPrep:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
 let SET = Object.assign({}, DEF_SET);
-let DB = {v:1, sessions:[], cur:null, folders:[], pins:[]};
+let DB = {v:1, sessions:[], cur:null, folders:[], pins:[], layouts:[], palace:null};
 function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(IDB_NAME,1); r.onupgradeneeded=()=>r.result.createObjectStore(IDB_STORE); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
 async function idbSet(k,v){ const db=await idb(); return new Promise((res,rej)=>{ const tx=db.transaction(IDB_STORE,"readwrite"); tx.objectStore(IDB_STORE).put(v,k); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
 async function idbGet(k){ const db=await idb(); return new Promise((res,rej)=>{ const tx=db.transaction(IDB_STORE,"readonly"); const r=tx.objectStore(IDB_STORE).get(k); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
@@ -59,6 +59,7 @@ async function loadAll(){
   if(d && Array.isArray(d.sessions)) DB=d;
   if(!DB.sessions.length){ DB.sessions.push(newSession("3BLD", "333ni")); DB.sessions.push(newSession("MBLD", "333mbf")); DB.cur=DB.sessions[0].id; saveDB(); }
   if(!cur()) DB.cur=DB.sessions[0].id;
+  normMbld();
   const first=!Array.isArray(DB.folders); normFolders();
   if(first){ autoFile(DB.sessions.filter(fromCs)); saveDB(); } // baza sprzed folderów: ułóż import z csTimera w lata
 }
@@ -70,10 +71,11 @@ const val3 = s => s.p===-1 ? Infinity : s.t + (s.p===2000?2000:0);
 function mbldRes(s){
   const n=s.n||(s.s||[]).length, ok=s.ok;
   if(ok==null) return {n, ok:null, pts:null, dnf:s.p===-1, known:false};
+  if(n===1) return {n, ok, pts:ok, dnf:s.p===-1 || ok<1, known:true}; // single: kostka ułożona albo nie
   const pts = ok-(n-ok), dnf = s.p===-1 || ok<2 || pts<0;
   return {n, ok, pts, dnf, known:true};
 }
-function mbldStr(s){ const r=mbldRes(s); if(s.p===-1 && r.ok==null) return "DNF"; const base = `${r.ok==null?"?":r.ok}/${r.n} ${fmt(s.t,{noCs:true})}`; return r.dnf ? `DNF (${base})` : base; }
+function mbldStr(s){ const r=mbldRes(s); if(r.n===1 && r.known) return r.dnf ? `DNF (${fmt(s.t)})` : fmt(s.t); if(s.p===-1 && r.ok==null) return "DNF"; const base = `${r.ok==null?"?":r.ok}/${r.n} ${fmt(s.t,{noCs:true})}`; return r.dnf ? `DNF (${base})` : base; }
 // porównanie MBLD: więcej punktów lepiej, potem krótszy czas
 const mbldKey = s => { const r=mbldRes(s); if(r.dnf || !r.known) return Infinity; return (1000-r.pts)*1e9 + s.t; };
 function avgOf(vals, k){ // ao5/ao12: odcina ceil(5%) z każdej strony
@@ -228,7 +230,7 @@ function nextScramble(){
 function prevScramble(){ if(!TS.hist.length) return; if(TS.scr && TS.scr.src!=="train") TS.pool.unshift({s:TS.scr.s, how:TS.scr.how}); else if(TS.train && TS.scr) TS.train.i--; TS.scr=TS.hist.pop(); renderScramble(); }
 function renderScramble(msg){
   const sess=cur(), el=$("scrText"), badge=$("scrBadge");
-  $("evBadge").textContent = EV[sess.event]; $("evBadge").className = "evbadge"+(isM(sess)?" mbf":"");
+  $("evBadge").textContent = EV[sess.event]+(kindOf(sess)?` · ${KINDS[kindOf(sess)].name}`:""); $("evBadge").className = "evbadge"+(isM(sess)?" mbf":"");
   $("mbldBar").classList.toggle("hidden", !isM(sess));
   ["scrPrev","scrNext","scrEdit","scrCopy"].forEach(id=>$(id).classList.toggle("hidden", isM(sess)));
   let b="";
@@ -239,15 +241,7 @@ function renderScramble(msg){
   const ts=$("trainStop"); if(ts) ts.onclick=()=>{ TS.train=null; TS.scr=null; nextScramble(); };
   const fo=$("filterOff"); if(fo) fo.onclick=()=>{ SET.filterOn=false; saveSet(); TS.scr=null; refill(); nextScramble(); renderScrUseNote(); };
   if(isM(sess)){
-    const n = sess.opts.n||10, ms=TS.mset;
-    $("mbldN").value = n;
-    const lim = Math.min(60, 10*n);
-    $("mbldLimit").textContent = `limit czasu: ${lim} min`;
-    if(!ms || ms.n!==n || ms.sess!==sess.id) { newMbldSet(); return; }
-    const ready = ms.list.length;
-    el.className="scrtext muted";
-    el.innerHTML = ready<n ? `Generowanie zestawu: ${ready}/${n} scrambli…` : `Zestaw ${n} scrambli gotowy — <a href="#" id="mbldShowLink">pokaż</a> lub wydrukuj, rozmieszaj kostki i startuj spacją.`;
-    const l=$("mbldShowLink"); if(l) l.onclick=e=>{ e.preventDefault(); showMbldList(); };
+    renderMbldBar(sess, el);
     return;
   }
   if(msg){ el.className="scrtext muted"; el.textContent=msg; return; }
@@ -264,8 +258,8 @@ function netSvg(scr, cell){
     s+=`<rect x="${x}" y="${y}" width="${c-1}" height="${c-1}" rx="1.5" fill="${NET_COL[fl[9*f+i]]}" stroke="rgba(0,0,0,.55)" stroke-width=".6"/>`; } }
   return s+"</svg>";
 }
-function applyWidgets(){ const m=isM(cur()); $("wNet").classList.toggle("hidden", !SET.showNet || m); $("wHist").classList.toggle("hidden", !SET.showHist || m); }
-function renderNet(scr){ const el=$("tNet"); if(!el) return; el.innerHTML = scr && !isM(cur()) ? netSvg(scr, 11) : `<div class="muted small">—</div>`; }
+function applyWidgets(){ const m=!isTimed(cur()); $("wNet").classList.toggle("hidden", !SET.showNet || m); $("wHist").classList.toggle("hidden", !SET.showHist || m); }
+function renderNet(scr){ const el=$("tNet"); if(!el) return; el.innerHTML = scr && isTimed(cur()) ? netSvg(scr, 11) : `<div class="muted small">—</div>`; }
 /* ---- rozkład sukcesów: koszyki co 1 s (ucięcie setnych) ---- */
 function renderHist(ok, last){
   const el=$("tHist"); if(!el) return;
@@ -290,40 +284,375 @@ function fitLine(el){ // scramble zawsze w jednej linii: zmniejszaj czcionkę, a
   while(el.scrollWidth>el.clientWidth+1 && fs>8){ fs-=0.5; el.style.fontSize=fs+"px"; }
 }
 window.addEventListener("resize", ()=>{ const el=$("scrText"); if(el.classList.contains("one")) fitLine(el); document.querySelectorAll("dialog[open] .one").forEach(fitLine); });
-function newMbldSet(){
-  const sess=cur(); if(!isM(sess)) return;
-  cancelJob(TS.mjob);
-  const n=sess.opts.n||10;
-  TS.mset = {sess:sess.id, n, list:[], how:[]};
-  TS.mjob = genJob({count:n, spec: filterActive()?SET.filterSpec:null, rot:SET.rot,
-    onItems: items => { if(!TS.mset || TS.mset.sess!==sess.id) return; for(const it of items) if(TS.mset.list.length<n){ TS.mset.list.push(it.scramble); TS.mset.how.push(it.how); } renderScramble(); },
-    onDone: () => { TS.mjob=null; renderScramble(); }});
-  renderScramble();
-}
-function scrListHtml(list, fails, withMemo, how){
+function scrListHtml(list, fails, withMemo, how, names){
   const fs = new Set(fails||[]);
   return `<ol class="scrlist">${list.map((s,i)=>{ let meta="";
     if(withMemo){ const f=uf(featOf(s)); if(f&&f.ok) meta=`<div class="meta"><code class="nota">${esc(f.notation)}</code> ${f.algorithms} alg${f.parity?" · parity":""} · ${esc(f.edge_pairs.join(" "))} | ${esc(f.corner_pairs.join(" "))}</div>`; }
-    return `<li class="${fs.has(i)?"fail":""}">${esc(s)}${fs.has(i)?` <span class="pill bad">nieułożona</span>`:""}${how&&how[i]?" "+howHtml(how[i]):""}${meta}</li>`; }).join("")}</ol>`;
+    return `<li class="${fs.has(i)?"fail":""}">${names?`<b class="cname">${esc(names[i])}</b> `:""}${esc(s)}${fs.has(i)?` <span class="pill bad">nieułożona</span>`:""}${how&&how[i]?" "+howHtml(how[i]):""}${meta}</li>`; }).join("")}</ol>`;
 }
-function showMbldList(){
-  const ms=TS.mset; if(!ms) return;
-  const d=$("dlgList");
-  d.innerHTML = `<div class="dlghead"><div><div class="small muted">MBLD — bieżący zestaw</div><h3>${ms.list.length}/${ms.n} scrambli</h3></div><button data-x>✕</button></div>
-    ${scrListHtml(ms.list, null, false, ms.how)}
-    <div class="dlgfoot"><button data-copy>Kopiuj</button><button data-txt>Pobierz .txt</button><button data-print class="primary">Drukuj</button></div>`;
-  d.querySelector("[data-x]").onclick=()=>closeDlg(d);
-  d.querySelector("[data-copy]").onclick=async()=>{ await copyText(ms.list.map((s,i)=>`${i+1}. ${s}`).join("\n")); toast("Skopiowano"); };
-  d.querySelector("[data-txt]").onclick=()=>download(`mbld_${ms.n}_${stamp()}.txt`, ms.list.map((s,i)=>`${i+1}. ${s}`).join("\n")+"\n");
-  d.querySelector("[data-print]").onclick=()=>printList(ms.list);
-  openDlg(d);
-}
-function printList(list, title){
+function printMbld(){ const plan=planOf(cur()), nm=cubeNames(plan);
+  printList(TS.mset.list, `MBLD, ${plCubes(TS.mset.n)}, ${fmtDate(Date.now()).slice(0,16)}`, nm, `Memo: ${orderText(plan,plan.memo)}. Układanie: ${orderText(plan,plan.exec)}.`); }
+function printList(list, title, names, note){
   const fr=document.createElement("iframe"); fr.style.cssText="position:fixed;right:0;bottom:0;width:0;height:0;border:0"; document.body.appendChild(fr);
   const doc=fr.contentWindow.document;
-  doc.open(); doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>MBLD</title><style>body{font:13px/1.6 ui-monospace,Menlo,Consolas,monospace;margin:18mm}h1{font:600 15px system-ui,sans-serif}li{margin:0 0 8px;page-break-inside:avoid}</style></head><body><h1>${esc(title||`MBLD — ${list.length} kostek — ${fmtDate(Date.now()).slice(0,16)}`)}</h1><ol>${list.map(s=>`<li>${esc(s)}</li>`).join("")}</ol></body></html>`); doc.close();
+  doc.open(); doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>MBLD</title><style>body{font:13px/1.6 ui-monospace,Menlo,Consolas,monospace;margin:18mm}h1{font:600 15px system-ui,sans-serif}li{margin:0 0 8px;page-break-inside:avoid}.r{margin:0 0 8px;page-break-inside:avoid}.r b{display:inline-block;min-width:4em}</style></head><body><h1>${esc(title||`MBLD — ${list.length} kostek — ${fmtDate(Date.now()).slice(0,16)}`)}</h1>${note?`<p>${esc(note)}</p>`:""}${names ? list.map((s,i)=>`<p class="r"><b>${esc(names[i])}</b> ${esc(s)}</p>`).join("") : `<ol>${list.map(s=>`<li>${esc(s)}</li>`).join("")}</ol>`}</body></html>`); doc.close();
   setTimeout(()=>{ fr.contentWindow.focus(); fr.contentWindow.print(); setTimeout(()=>fr.remove(), 2000); }, 100);
 }
+
+/* ===================== MBLD: typy sesji, plan próby, zestaw scrambli =====================
+   sess.opts = {n, kind, plan, set}: kind = typ sesji, plan = patrz mbld.js, set = [{k,s,how}] scramble przypięte do miejsc w pałacu.
+   DB.palace = wczytane pałace i pary (patrz mbld.js), DB.layouts = [{id,name,blocks,memo,exec}] zapisane układy. */
+const KINDS = {
+  single:{name:"Single", n:1, note:"jedna kostka zapamiętywana tak jak w multi"},
+  pack:{name:"Paczka", n:10, note:"zwykle ok. 10 kostek, 5–10 minut"},
+  big:{name:"Duża próba", n:40, note:"dużo kostek, około godziny"}};
+const kindOf = s => isM(s) && s.opts && KINDS[s.opts.kind] ? s.opts.kind : null;
+const isSingle = s => kindOf(s)==="single";
+const isTimed = s => !isM(s) || isSingle(s);   // wynik = czas (3BLD i single), a nie x/y
+const pl = (n, one, few, many) => `${n} ${n===1 ? one : n%10>=2 && n%10<=4 && !(n%100>=12 && n%100<=14) ? few : many}`;
+const plCubes = n => pl(n,"kostka","kostki","kostek"), plPacks = n => pl(n,"paczka","paczki","paczek");
+function normMbld(){ // po wczytaniu danych lub zmianie pałacu: napraw plany i układy
+  if(!Array.isArray(DB.layouts)) DB.layouts=[];
+  DB.layouts=DB.layouts.map(l=>{ const p=l && MB.normPlan(l, DB.palace); return p && {id:String(l.id||uid()), name:String(l.name||"układ"), ...p}; }).filter(Boolean);
+  for(const s of DB.sessions) if(isM(s)){ s.opts=s.opts||{}; if(s.opts.plan){ const p=MB.normPlan(s.opts.plan, DB.palace); if(p) s.opts.plan=p; else delete s.opts.plan; } if(!Array.isArray(s.opts.set)) delete s.opts.set; }
+}
+function planOf(sess){
+  const o=sess.opts;
+  if(isSingle(sess) && o.plan && MB.count(o.plan)!==1){ const c=MB.cubes(o.plan)[0]; o.plan=MB.singlePlan(c.pal,c.pack,c.c); }
+  if(!o.plan) o.plan=MB.makePlan(DB.palace, isSingle(sess) ? 1 : o.n||(KINDS[kindOf(sess)]||KINDS.pack).n);
+  return o.plan;
+}
+const wcaLimit = n => Math.min(60, 10*n);
+const filterSig = () => JSON.stringify(filterActive() ? SET.filterSpec : null);
+/** Dopasowuje zestaw scrambli do planu. Scramble trzymają się swojej kostki, a te z usuniętych miejsc przechodzą na nowe,
+    więc zmiana planu w trakcie mieszania nie unieważnia już pomieszanych kostek. */
+function syncSet(){
+  const sess=cur(); if(!isM(sess)) return;
+  const o=sess.opts, cubes=MB.cubes(planOf(sess)), n=cubes.length, sig=filterSig();
+  if(o.set && o.setSig!==sig) o.set=[];
+  o.n=n; o.setSig=sig; o.set=o.set||[];
+  const keys=new Set(cubes.map(c=>c.k)), byKey=new Map(), spare=[];
+  for(const x of o.set) if(x.k && keys.has(x.k)) byKey.set(x.k,x); else spare.push(x);
+  const items=cubes.map(c=>{ let x=byKey.get(c.k); if(!x && (x=spare.shift())) x.k=c.k; return x; });
+  const ready=items.filter(Boolean).length, need=n-ready;
+  TS.mset={sess:sess.id, n, cubes, ready, list:items.map(x=>x?x.s:""), how:items.map(x=>x?x.how:"")};
+  if(TS.mjob && (TS.mjob.sess!==sess.id || TS.mjob.need!==need)){ cancelJob(TS.mjob); TS.mjob=null; }
+  if(need && !TS.mjob){
+    TS.mfail="";
+    const job=TS.mjob=genJob({count:need, need, sess:sess.id, spec: filterActive()?SET.filterSpec:null, rot:SET.rot,
+      onItems: got => { if(TS.mjob!==job) return; job.need-=got.length; for(const it of got) o.set.push({k:null, s:it.scramble, how:it.how}); syncSet(); },
+      onDone: () => { if(TS.mjob!==job) return; TS.mjob=null; if(job.need>0) TS.mfail = job.impossible ? "Filtr scrambli jest sprzeczny: taki scramble nie istnieje." : "Nie znaleziono dość scrambli spełniających filtr. Zmień go w zakładce Scrambler."; renderScramble(); prepScrambles(); },
+      onError: e => { if(TS.mjob!==job) return; TS.mjob=null; TS.mfail="Błąd generatora: "+e; renderScramble(); prepScrambles(); }});
+  }
+  saveDB(); renderScramble(); prepScrambles();
+}
+function newMbldSet(){ // zupełnie nowe scramble dla tego samego planu
+  const sess=cur(); if(!isM(sess)) return;
+  cancelJob(TS.mjob); TS.mjob=null; sess.opts.set=[]; syncSet();
+}
+const cubeNames = plan => { const m=MB.isMulti(plan); return MB.cubes(plan).map(c=>MB.cubeName(c,m)); };
+const solveNames = sv => { const p=sv.pl && MB.normPlan(sv.pl, DB.palace), a=p ? cubeNames(p) : []; return a.length===(sv.s||[]).length ? a : null; };
+const chipName = (b, multi) => { const r=MB.rangeName(b, DB.palace); return MB.blockName(b,multi)+(r?` ${r}`:""); };
+const orderText = (plan, ids) => { const m=MB.isMulti(plan); return ids.map(id=>chipName(MB.blockOf(plan,id),m)).join(" · "); };
+/** 3 lokacje kostki jako tekst */
+function roomsHtml(pal, pack, c){
+  const r=MB.roomsOf(DB.palace, pal, pack, c);
+  if(!r || !r.some(Boolean)) return `<span class="muted">${pal===MB.NONE ? "Wczytaj plik z pałacem, żeby zobaczyć lokacje." : "Brak lokacji w pliku."}</span>`;
+  return r.map((x,i)=>`<span class="prroom"><b>${i+1}.</b> ${x && x.l ? esc(x.l) : `<span class="muted">brak lokacji</span>`}${x && x.a ? ` <span class="muted">${esc(x.a)}</span>` : ""}</span>`).join("");
+}
+function renderMbldBar(sess, el){ // środek paska scrambla w sesji MBLD
+  const ms=TS.mset; if(!ms || ms.sess!==sess.id){ syncSet(); return; }
+  const plan=planOf(sess), one=isSingle(sess);
+  $("mbldNBox").classList.toggle("hidden", one); $("mbldPrint").classList.toggle("hidden", one);
+  $("mbldN").value=ms.n; $("mbldNew").textContent = one ? "Nowy scramble" : "Nowy zestaw"; $("mbldPrep").textContent = one ? "Wybierz kostkę" : "Przygotuj próbę";
+  $("mbldLimit").textContent = one ? "" : `limit czasu: ${wcaLimit(ms.n)} min`;
+  if(ms.ready<ms.n){ el.className="scrtext muted"; el.textContent = TS.mfail || (G.ready ? `Generowanie scrambli: ${ms.ready}/${ms.n}…` : "Ładowanie generatora (pierwsze uruchomienie kilka sekund)…"); renderNet(null); return; }
+  if(one){
+    const c=ms.cubes[0], p=MB.palaceOf(DB.palace, c.pal);
+    $("scrBadge").insertAdjacentHTML("beforeend", ` <span class="fbadge">${esc((p && !p.un && !p.virtual ? p.name+" · " : "")+MB.cubeName(c,false))}</span> ${howHtml(ms.how[0])}`);
+    el.className="scrtext one"; el.textContent=ms.list[0]; fitLine(el); renderNet(ms.list[0]); return;
+  }
+  el.className="scrtext muted";
+  el.innerHTML=`<div class="mbsum"><span>Memo: <b>${esc(orderText(plan,plan.memo))}</b></span><span>Układanie: <b>${esc(orderText(plan,plan.exec))}</b></span></div>`;
+}
+
+/* ---- pałac: wczytywanie pliku ---- */
+async function importPalace(file){
+  try{
+    if(file.size>30e6) throw new Error("plik jest za duży");
+    const first=!DB.palace, {data,warn}=await MB.importXlsx(await file.arrayBuffer(), DB.palace, file.name);
+    data.warn=warn; DB.palace=data;
+    if(first){ for(const p of [...DB.layouts, ...DB.sessions.filter(isM).map(s=>s.opts.plan)]) if(p) MB.adoptPlan(p, data); }
+    normMbld(); PR.pal=null; saveDB(); if(isM(cur())) syncSet(); renderPrep(); renderPalaceInfo();
+    const s=MB.summary(data); toast(`Wczytano: ${s.map(p=>p.name).join(", ")||"brak pałaców"} · pary liter: ${Object.keys(data.pairs).length}${warn.length?` · uwagi: ${warn.length} (Ustawienia → Pałace pamięci)`:""}`, 6000);
+    return true;
+  }catch(e){ toast(`${file.name}: nie udało się wczytać, ${e.message}`, 6000); return false; }
+}
+const pickPalaceFile = () => { $("palFile").value=""; $("palFile").click(); };
+function renderPalaceInfo(){
+  const d=DB.palace; $("palDel").classList.toggle("hidden", !d); $("palLoad").textContent = d ? "Wczytaj plik ponownie" : "Wczytaj plik .xlsx";
+  $("palInfo").innerHTML = !d ? `<p class="note">Brak wczytanego pałacu. Próby można układać na samych literach paczek.</p>`
+    : `<table class="sttab" style="max-width:640px;margin-top:10px"><thead><tr><th>Pałac</th><th>Paczki</th><th>Kostki</th><th>Lokacje</th><th>Akcje</th></tr></thead><tbody>${MB.summary(d).map(p=>`<tr><th>${esc(p.name)}</th><td>${p.packs}</td><td>${p.cubes}${p.empty?` <span class="muted">(${p.empty} bez lokacji)</span>`:""}</td><td>${p.locs}</td><td>${p.acts}</td></tr>`).join("")}</tbody></table>
+      <p class="note">${esc(d.file)} · wczytano ${fmtDate(d.at).slice(0,16)} · pary liter: ${Object.keys(d.pairs||{}).length}</p>
+      ${(d.warn||[]).length?`<p class="note warn">${d.warn.map(esc).join("<br>")}</p>`:""}`;
+}
+
+/* ---- ekran przed próbą ---- */
+const PR = {pal:null, sel:null, noClick:false, tip:null};
+/** po wejściu do sesji: ekran przygotowania, jeśli typ sesji go potrzebuje */
+function autoPrep(){ if(SET.mbldPrep && ["pack","big"].includes(kindOf(cur()))) openPrep(); }
+function openPrep(){
+  const sess=cur(), d=$("dlgPrep"); if(!isM(sess) || TM.st==="running") return;
+  const one=isSingle(sess), plan=planOf(sess); PR.pal=plan.blocks[0].pal; PR.sel=PR.tip=null;
+  if(!TS.mset || TS.mset.sess!==sess.id) syncSet();
+  d.innerHTML=`<div class="dlghead"><div><div class="small muted">MBLD${kindOf(sess)?` · ${KINDS[kindOf(sess)].name}`:""} · ${esc(sess.name)}</div><h3>${one?"Wybierz kostkę":"Przygotuj próbę"}</h3></div><button data-x title="Zamknij">✕</button></div>
+    ${one?"":`<div class="prbar"><span class="prcount"><button data-n="-1" aria-label="Mniej kostek">−</button><input type="number" id="prN" min="1" max="${MB.MAX_CUBES}" aria-label="Liczba kostek"><button data-n="1" aria-label="Więcej kostek">+</button></span><span id="prInfo" class="small muted"></span><div class="prlay" id="prLay"></div></div>`}
+    <div class="prhead"><h4>Scramble</h4><span id="prScrN" class="small muted"></span><span class="spacer"></span><button class="linkbtn" data-copy>kopiuj</button><button class="linkbtn" data-txt>pobierz .txt</button><button class="linkbtn" data-print>drukuj</button><button class="linkbtn" data-new>${one?"nowy scramble":"nowy zestaw"}</button></div>
+    <div id="prScr" class="prscr"></div>
+    <div class="prhead"><h4>${one?"Miejsce w pałacu":"Paczki"}</h4><span id="prTabs" class="seg"></span><span class="spacer"></span><button class="linkbtn" data-pal></button></div>
+    <div id="prCards" class="prcards"></div>
+    <div id="prTip" class="prtip"></div>
+    <div id="prOrd"></div>
+    <div id="prPop" class="prpop hidden"></div>
+    <div class="dlgfoot"><span class="small muted" style="flex:1">${one?"":"Paczki przeciągasz do rzędów kolejności. Kliknięcie paczki w rzędzie otwiera zakres kostek i powtórki."}</span><button data-ok class="primary">Gotowe (Enter)</button></div>`;
+  renderPrep(); openDlg(d); d.querySelector("[data-ok]").focus(); d.scrollTop=0;
+}
+function prepChanged(){ syncSet(); renderPrep(); }
+function renderPrep(){
+  if(!$("prCards")) return;
+  const sess=cur(); if(!isM(sess)) return;
+  const plan=planOf(sess), one=isSingle(sess), all=MB.palaces(DB.palace);
+  if(!all.some(p=>p.id===PR.pal)) PR.pal=(all.find(p=>p.id===plan.blocks[0].pal)||all[0]).id;
+  prepPopClose();
+  if(!one){
+    const n=MB.count(plan), empty=MB.cubes(plan).filter(c=>c.pal!==MB.NONE && !(MB.roomsOf(DB.palace,c.pal,c.pack,c.c)||[]).some(Boolean)).length;
+    $("prN").value=n; $("prInfo").innerHTML=`${plCubes(n).replace(/^\d+ /,"")} · limit ${wcaLimit(n)} min${empty?` · <span class="warn">bez lokacji: ${empty}</span>`:""}`;
+    prepLayouts(plan); prepOrder(plan);
+  }
+  $("dlgPrep").querySelector("[data-pal]").textContent = DB.palace ? "wczytaj plik ponownie" : "wczytaj plik z pałacem (.xlsx)";
+  $("prTabs").innerHTML=all.map(p=>`<button data-tab="${esc(p.id)}" class="${p.id===PR.pal?"on":""}">${esc(p.name)}</button>`).join("");
+  prepCards(plan); prepTip(); prepScrambles();
+  const d=$("dlgPrep"); if(d.open && (!document.activeElement || document.activeElement===document.body)) d.querySelector("[data-ok]").focus({preventScroll:true}); // Enter działa po każdej zmianie
+}
+const packHue = (pal, pack) => { const p=MB.palaceOf(DB.palace,pal), i=p ? p.packs.findIndex(k=>k.id===pack) : -1; return i<0 ? 0 : (210+i*67+MB.palaces(DB.palace).indexOf(p)*33)%360; };
+function prepScrambles(){
+  const box=$("prScr"), ms=TS.mset; if(!box || !ms || ms.sess!==cur().id) return;
+  const plan=planOf(cur()), names=cubeNames(plan), top=box.scrollTop; if(names.length!==ms.n) return;
+  $("prScrN").textContent = TS.mfail || (ms.ready<ms.n ? `generowanie ${ms.ready}/${ms.n}…` : "");
+  box.innerHTML=`<div class="prcols">${ms.list.map((s,i)=>`<div class="prs" style="--h:${packHue(ms.cubes[i].pal,ms.cubes[i].pack)}"><b>${esc(names[i])}</b><span>${s?esc(s):"…"}</span></div>`).join("")}</div>`; box.scrollTop=top;
+}
+function prepCards(plan){
+  const p=MB.palaceOf(DB.palace, PR.pal), one=isSingle(cur()), at=new Map(); for(const c of MB.cubes(plan)) at.set(c.k,c.b);
+  $("prCards").innerHTML=p.packs.map(k=>{
+    const rooms=k.cubes.flat().filter(Boolean), acts=rooms.filter(r=>r.a).length, empty=k.cubes.filter(c=>!c.some(Boolean)).length;
+    const note=p.virtual ? "" : [empty?`bez lokacji: ${empty}`:"", !rooms.length ? "" : !acts ? "bez akcji" : acts<rooms.length ? `akcje ${acts}/${rooms.length}` : ""].filter(Boolean).join(" · ");
+    const free=MB.freeRanges(plan,DB.palace,p.id,k.id).length>0, name=MB.blockName({pal:p.id,pack:k.id},false);
+    return `<div class="prcard" style="--h:${packHue(p.id,k.id)}" data-card="${esc(k.id)}"><div class="prctop"><span class="prcname" ${one?"":`data-drag="card" title="Przeciągnij do kolejności"`}>${p.un?`Zestaw ${esc(k.label)}`:esc(name)}</span><span class="small muted">${note}</span><span class="spacer"></span>${one?"":`<button class="linkbtn" data-whole>${free?"dodaj":"usuń"}</button>`}</div>
+      <div class="prcells">${k.cubes.map((c,i)=>{ const b=at.get(`${p.id}:${k.id}:${i+1}`); return `<button data-c="${i+1}" class="${b?"in":""}${!p.virtual && !c.some(Boolean)?" empty":""}" ${b?`data-b="${b}"`:""} aria-label="${esc(name)}, kostka ${i+1}${b?", w próbie":""}">${i+1}</button>`; }).join("")}</div></div>`; }).join("");
+}
+function prepTip(){
+  const t=PR.tip, one=isSingle(cur()), c=t || (one ? MB.cubes(planOf(cur()))[0] : null);
+  $("prTip").innerHTML = c ? `<b>${esc(MB.cubeName(c,true))}</b> ${roomsHtml(c.pal,c.pack,c.c)}` : `<span class="muted">Najedź na numer kostki, żeby zobaczyć jej lokacje. Przeciągnij po numerach, żeby wziąć tylko część paczki, np. 1–8.</span>`;
+}
+function prepOrder(plan){
+  const m=MB.isMulti(plan), seen={}, tot={}; for(const id of plan.memo) tot[id]=(tot[id]||0)+1;
+  const chip=(id,row,i)=>{ const b=MB.blockOf(plan,id), k=MB.packOf(DB.palace,b.pal,b.pack), bad=!k || b.to>k.cubes.length; let pass="";
+    if(row==="memo"){ seen[id]=(seen[id]||0)+1; if(tot[id]>1) pass=`<small>${seen[id]}. raz</small>`; }
+    return `<button class="prchip${bad?" bad":""}" style="--h:${packHue(b.pal,b.pack)}" data-drag="${row}" data-i="${i}" data-b="${id}" title="${bad?"Tego miejsca nie ma we wczytanym pliku. ":""}${plCubes(MB.size(b))}. Przeciągnij albo użyj strzałek ← →, kliknij, żeby edytować">${bad?"⚠ ":""}${esc(chipName(b,m))}${pass}</button>`; };
+  const rep=plan.memo.length>plan.blocks.length;
+  $("prOrd").innerHTML=`<div class="prhead"><h4>Zapamiętywanie</h4><span class="spacer"></span><button class="linkbtn" data-rep title="Dopisuje na końcu jeszcze jedno przejście wszystkich paczek">+ powtórz wszystkie</button>${rep?`<button class="linkbtn" data-norep>usuń powtórki</button>`:""}</div>
+    <div class="prrow" data-rowbox="memo">${plan.memo.map((x,i)=>chip(x,"memo",i)).join("")}</div>
+    <div class="prhead"><h4>Układanie</h4><span class="spacer"></span><button class="linkbtn" data-as>jak memo</button><button class="linkbtn" data-rev>odwróć</button></div>
+    <div class="prrow" data-rowbox="exec">${plan.exec.map((x,i)=>chip(x,"exec",i)).join("")}</div>`;
+}
+/* ---- zapisane układy ---- */
+const layShape = p => JSON.stringify([p.memo,p.exec].map(a=>a.map(id=>{ const b=MB.blockOf(p,id); return [b.pal,b.pack,b.from,b.to]; })));
+function prepLayouts(plan){
+  const now=layShape(plan);
+  $("prLay").innerHTML=`<span class="small muted">Układy:</span>${DB.layouts.map(l=>`<span class="prl${layShape(l)===now?" on":""}"><button data-lay="${esc(l.id)}" title="${plCubes(MB.count(l))}">${esc(l.name)}</button><button data-laymore="${esc(l.id)}" aria-label="Opcje układu ${esc(l.name)}">⋯</button></span>`).join("")}<button class="linkbtn" data-laysave>zapisz obecny układ…</button>`;
+}
+function saveLayout(){
+  const name=(prompt("Nazwa układu:", "")||"").trim().slice(0,60); if(!name) return;
+  const p=MB.copy(planOf(cur())), old=DB.layouts.find(l=>l.name.toLowerCase()===name.toLowerCase());
+  if(old){ if(!confirm(`Układ „${old.name}” już istnieje. Zastąpić go obecnym?`)) return; Object.assign(old,p,{name}); } else DB.layouts.push({id:uid(), name, ...p});
+  saveDB(); renderPrep(); toast(`Zapisano układ „${name}”`);
+}
+function layoutMenu(id, el){
+  const l=DB.layouts.find(x=>x.id===id); if(!l) return;
+  const p=prepPop(el, `<div class="spmhead">${esc(l.name)}</div><button data-a="over">Zastąp obecnym układem</button><button data-a="ren">Zmień nazwę…</button><button data-a="del" class="danger">Usuń układ</button>`);
+  p.onclick=e=>{ const a=e.target.closest("[data-a]"); if(!a) return;
+    if(a.dataset.a==="over"){ if(!confirm(`Zastąpić układ „${l.name}” obecnym?`)) return; Object.assign(l, MB.copy(planOf(cur()))); }
+    if(a.dataset.a==="ren"){ const n=(prompt("Nazwa układu:", l.name)||"").trim().slice(0,60); if(!n) return; l.name=n; }
+    if(a.dataset.a==="del"){ if(!confirm(`Usunąć układ „${l.name}”?`)) return; DB.layouts=DB.layouts.filter(x=>x!==l); }
+    saveDB(); renderPrep(); };
+}
+/* ---- menu paczki ---- */
+function prepPopClose(){ const p=$("prPop"); if(p){ p.classList.add("hidden"); p.onclick=null; } }
+function prepPop(el, html){
+  const p=$("prPop"), r=el.getBoundingClientRect(); p.innerHTML=html; p.classList.remove("hidden");
+  p.style.left=Math.max(8, Math.min(r.left, innerWidth-p.offsetWidth-8))+"px";
+  p.style.top=(r.bottom+6+p.offsetHeight>innerHeight-8 ? Math.max(8, r.top-p.offsetHeight-6) : r.bottom+6)+"px"; return p;
+}
+function blockMenu(id, el, passAt){
+  const plan=planOf(cur()), b=MB.blockOf(plan,id); if(!b) return;
+  const pal=MB.palaceOf(DB.palace,b.pal), k=MB.packOf(DB.palace,b.pal,b.pack), max=k ? k.cubes.length : b.to, passes=plan.memo.filter(x=>x===id).length, s=MB.size(b);
+  const p=prepPop(el, `<div class="spmhead">${esc((pal && !pal.virtual ? pal.name+" · " : "")+(b.pal===MB.UNCL?"zestaw ":"paczka ")+b.pack)}</div>
+    ${k?`<div class="prrange">kostki <input type="number" data-r="from" min="1" max="${max}" value="${b.from}" aria-label="od kostki"> – <input type="number" data-r="to" min="1" max="${max}" value="${b.to}" aria-label="do kostki"></div>`:`<div class="prrange warn">Nie ma jej we wczytanym pliku.</div>`}
+    <button data-a="rep">Dodaj powtórkę memo</button>${passAt!=null && passes>1?`<button data-a="pass">Usuń to przejście</button>`:""}${s>1?`<button data-a="split">Podziel na ${Math.ceil(s/2)} + ${Math.floor(s/2)}</button>`:""}${plan.blocks.length>1?`<button data-a="del" class="danger">Usuń z próby</button>`:""}`);
+  const range=()=>{ const f=Math.round(+p.querySelector("[data-r=from]").value), t=Math.round(+p.querySelector("[data-r=to]").value); if(!(f>=1 && t>=f && t<=max)){ toast(`Podaj zakres od 1 do ${max}`); return; }
+    if(!MB.setRange(plan,DB.palace,id,f,t)){ toast("Te kostki są już w innej części tej paczki"); return; } if(b.to<t) toast(`Zakres skrócony do ${b.from}–${b.to}, dalsze kostki są zajęte albo przekraczają limit`); prepChanged(); };
+  p.querySelectorAll("[data-r]").forEach(i=>i.onchange=range);
+  p.onclick=e=>{ const a=e.target.closest("[data-a]"); if(!a) return;
+    if(a.dataset.a==="rep") plan.memo.push(id);
+    if(a.dataset.a==="pass") MB.removePass(plan, passAt);
+    if(a.dataset.a==="split") MB.splitBlock(plan, DB.palace, id, Math.ceil(s/2));
+    if(a.dataset.a==="del") MB.removeBlock(plan, id);
+    prepChanged(); };
+}
+/* ---- wybór i przeciąganie ---- */
+function addWhole(pack, at){ // dodaje całą wolną część paczki
+  const plan=planOf(cur()), free=MB.freeRanges(plan,DB.palace,PR.pal,pack); let any=false;
+  free.forEach((r,i)=>{ const pos=at && {memo: at.memo==null?null:at.memo+i, exec: at.exec==null?null:at.exec+i}; if(MB.addBlock(plan,DB.palace,PR.pal,pack,r[0],r[1],pos)) any=true; });
+  if(!any) toast(`Limit to ${MB.MAX_CUBES} kostek w próbie`); prepChanged();
+}
+function pickCubes(pack, a, z){
+  const sess=cur();
+  if(isSingle(sess)){ sess.opts.plan=MB.singlePlan(PR.pal,pack,a); PR.tip=null; prepChanged(); return; }
+  const plan=planOf(sess), r=MB.freeRanges(plan,DB.palace,PR.pal,pack).find(x=>x[0]<=a && a<=x[1]); if(!r) return;
+  if(!MB.addBlock(plan,DB.palace,PR.pal,pack, Math.max(r[0],Math.min(a,z)), Math.min(r[1],Math.max(a,z)))) toast(`Limit to ${MB.MAX_CUBES} kostek w próbie`);
+  prepChanged();
+}
+function prepSelect(e, cell){ // przeciąganie po numerach = zakres
+  const card=cell.closest("[data-card]"), a=+cell.dataset.c; let z=a;
+  const paint=()=>card.querySelectorAll("[data-c]").forEach(x=>x.classList.toggle("sel", +x.dataset.c>=Math.min(a,z) && +x.dataset.c<=Math.max(a,z) && !x.dataset.b));
+  track(e, m=>{ const el=document.elementFromPoint(m.clientX,m.clientY), c=el && el.closest("[data-c]"); if(c && c.closest("[data-card]")===card && !isSingle(cur())){ z=+c.dataset.c; paint(); } },
+    ok=>{ setTimeout(()=>PR.noClick=false,0); if(ok) pickCubes(card.dataset.card,a,z); else renderPrep(); });
+  paint();
+}
+function track(e, move, end){ // ruch wskaźnika do puszczenia (mysz i dotyk)
+  const id=e.pointerId, mv=m=>{ if(m.pointerId===id) move(m); }, up=m=>{ if(m.pointerId!==id) return; off(); end(m.type==="pointerup", m); };
+  const off=()=>{ window.removeEventListener("pointermove",mv); window.removeEventListener("pointerup",up); window.removeEventListener("pointercancel",up); };
+  window.addEventListener("pointermove",mv); window.addEventListener("pointerup",up); window.addEventListener("pointercancel",up);
+}
+function rowDrop(x, y, kind){ // miejsce upuszczenia: {row, i, el, side}
+  const el=document.elementFromPoint(x,y), box=el && el.closest("[data-rowbox]"); if(!box || (kind!=="card" && box.dataset.rowbox!==kind)) return null;
+  const chips=[...box.querySelectorAll(".prchip")];
+  for(let i=0;i<chips.length;i++){ const r=chips[i].getBoundingClientRect(); if(y<r.top-4 || (y<=r.bottom+4 && x<r.left+r.width/2)) return {row:box.dataset.rowbox, i, el:chips[i], side:"prbef"}; }
+  return {row:box.dataset.rowbox, i:chips.length, el:chips[chips.length-1], side:"praft"};
+}
+function prepDrag(e, src){
+  const kind=src.dataset.drag, d=$("dlgPrep"), x0=e.clientX, y0=e.clientY; let ghost=null, drop=null;
+  const clear=()=>d.querySelectorAll(".prbef,.praft").forEach(x=>x.classList.remove("prbef","praft"));
+  track(e, m=>{
+    if(!ghost){ if(Math.hypot(m.clientX-x0,m.clientY-y0)<6) return; prepPopClose(); ghost=src.cloneNode(true); ghost.className+=" prghost"; ghost.style.cssText=src.closest("[style]").style.cssText; d.appendChild(ghost); src.classList.add("dragging"); }
+    ghost.style.left=m.clientX+10+"px"; ghost.style.top=m.clientY+10+"px";
+    clear(); drop=rowDrop(m.clientX,m.clientY,kind); if(drop){ if(drop.el) drop.el.classList.add(drop.side); return; }
+    const r=d.getBoundingClientRect(); if(m.clientY>r.bottom-40) d.scrollTop+=12; else if(m.clientY<r.top+40) d.scrollTop-=12;
+  }, ok=>{
+    if(!ghost) return;
+    ghost.remove(); clear(); src.classList.remove("dragging"); PR.noClick=true; setTimeout(()=>PR.noClick=false,0);
+    if(!ok || !drop) return;
+    const plan=planOf(cur());
+    if(kind==="card"){
+      const pack=src.closest("[data-card]").dataset.card, used=plan.blocks.filter(b=>b.pal===PR.pal && b.pack===pack);
+      if(MB.freeRanges(plan,DB.palace,PR.pal,pack).length) return addWhole(pack, {[drop.row]:drop.i});
+      if(drop.row==="memo") plan.memo.splice(drop.i,0,...used.map(b=>b.id)); // cała paczka już jest w próbie: to powtórka
+      else return toast("Ta paczka jest już w kolejności układania");
+    } else moveChip(plan[kind], +src.dataset.i, drop.i);
+    prepChanged();
+  });
+}
+function moveChip(a, from, to){ const [x]=a.splice(from,1); a.splice(to>from ? to-1 : to, 0, x); }
+function bindPrep(){
+  const d=$("dlgPrep"), list=()=>{ const ms=TS.mset, nm=cubeNames(planOf(cur())); return ms.list.map((s,i)=>`${nm[i]}. ${s}`); };
+  const ready=()=>{ if(TS.mset && TS.mset.ready===TS.mset.n) return true; toast("Scramble jeszcze się generują"); return false; };
+  d.addEventListener("pointerdown", e=>{
+    if(!e.target.closest("#prPop,[data-laymore],[data-drag]")) prepPopClose();
+    if(e.button) return;
+    const cell=e.target.closest(".prcells [data-c]"), dr=e.target.closest("[data-drag]");
+    if(cell && !cell.dataset.b){ PR.noClick=true; prepSelect(e, cell); } else if(dr) prepDrag(e, dr);
+  });
+  d.addEventListener("pointerover", e=>{ const c=e.target.closest(".prcells [data-c]"); if(c){ PR.tip={pal:PR.pal, pack:c.closest("[data-card]").dataset.card, c:+c.dataset.c}; prepTip(); } });
+  d.addEventListener("focusin", e=>{ const c=e.target.closest(".prcells [data-c]"); if(c){ PR.tip={pal:PR.pal, pack:c.closest("[data-card]").dataset.card, c:+c.dataset.c}; prepTip(); } });
+  d.addEventListener("click", async e=>{
+    if(PR.noClick){ PR.noClick=false; return; }
+    const t=e.target, q=s=>t.closest(s), plan=planOf(cur()); let x;
+    if(q("#prPop")) return;
+    if(q("[data-x],[data-ok]")) return closeDlg(d);
+    if(x=q("[data-n]")){ MB.setCount(plan,DB.palace,MB.count(plan)+(+x.dataset.n),PR.pal); return prepChanged(); }
+    if(x=q("[data-tab]")){ PR.pal=x.dataset.tab; PR.tip=null; return renderPrep(); }
+    if(q("[data-pal]")) return pickPalaceFile();
+    if(q("[data-new]")){ if(isSingle(cur()) || confirm("Wygenerować nowy zestaw scrambli? Obecne przepadną.")) newMbldSet(); return; }
+    if(q("[data-copy]")){ if(ready()){ await copyText(list().join("\n")); toast("Skopiowano"); } return; }
+    if(q("[data-txt]")){ if(ready()) download(`mbld_${TS.mset.n}_${stamp()}.txt`, list().join("\n")+"\n"); return; }
+    if(q("[data-print]")){ if(ready()) printMbld(); return; }
+    if(x=q("[data-whole]")){ const pack=x.closest("[data-card]").dataset.card;
+      if(MB.freeRanges(plan,DB.palace,PR.pal,pack).length) return addWhole(pack);
+      const mine=plan.blocks.filter(b=>b.pal===PR.pal && b.pack===pack); if(mine.length===plan.blocks.length) return toast("Próba musi mieć przynajmniej jedną paczkę");
+      mine.forEach(b=>MB.removeBlock(plan,b.id)); return prepChanged(); }
+    if(x=q(".prcells [data-c]")){ if(isSingle(cur())) return pickCubes(x.closest("[data-card]").dataset.card,+x.dataset.c,+x.dataset.c); if(x.dataset.b) return blockMenu(x.dataset.b, x); return pickCubes(x.closest("[data-card]").dataset.card,+x.dataset.c,+x.dataset.c); }
+    if(x=q(".prchip")) return blockMenu(x.dataset.b, x, x.dataset.drag==="memo" ? +x.dataset.i : null);
+    if(q("[data-rep]")){ const once=[...new Set(plan.memo)]; plan.memo.push(...once); return prepChanged(); }
+    if(q("[data-norep]")){ plan.memo=[...new Set(plan.memo)]; return prepChanged(); }
+    if(q("[data-as]")){ plan.exec=[...new Set(plan.memo)]; return prepChanged(); }
+    if(q("[data-rev]")){ plan.exec.reverse(); return prepChanged(); }
+    if(x=q("[data-lay]")){ const l=DB.layouts.find(z=>z.id===x.dataset.lay); if(l){ cur().opts.plan=MB.copy(l); PR.pal=null; prepChanged(); } return; }
+    if(x=q("[data-laymore]")) return layoutMenu(x.dataset.laymore, x);
+    if(q("[data-laysave]")) return saveLayout();
+  });
+  d.addEventListener("change", e=>{ if(e.target.id==="prN"){ MB.setCount(planOf(cur()),DB.palace,+e.target.value,PR.pal); prepChanged(); } });
+  d.addEventListener("keydown", e=>{
+    const chip=e.target.closest(".prchip");
+    if(chip && (e.key==="ArrowLeft"||e.key==="ArrowRight")){ e.preventDefault(); const row=chip.dataset.drag, a=planOf(cur())[row], i=+chip.dataset.i, j=i+(e.key==="ArrowLeft"?-1:1); if(j<0||j>=a.length) return;
+      [a[i],a[j]]=[a[j],a[i]]; prepChanged(); const c=d.querySelector(`.prchip[data-drag=${row}][data-i="${j}"]`); if(c) c.focus(); return; }
+    if(e.key==="Enter" && e.target.tagName==="INPUT"){ e.preventDefault(); e.target.blur(); return; }
+    if(e.key==="Enter" && e.target.tagName!=="BUTTON"){ e.preventDefault(); closeDlg(d); }
+  });
+  d.addEventListener("cancel", e=>{ if(!$("prPop").classList.contains("hidden")){ e.preventDefault(); prepPopClose(); } });
+  d.addEventListener("close", ()=>{ d.innerHTML=""; if(document.activeElement && document.activeElement!==document.body) document.activeElement.blur(); });
+  $("palFile").onchange=()=>{ const f=$("palFile").files[0]; if(f) importPalace(f); };
+  $("palLoad").onclick=pickPalaceFile;
+  $("palDel").onclick=()=>{ if(!confirm("Usunąć wczytane pałace i pary z tej przeglądarki? Układy i próby zostaną, a po ponownym wczytaniu pliku lokacje wrócą.")) return; DB.palace=null; saveDB(); renderPalaceInfo(); if(isM(cur())) syncSet(); };
+}
+/* ---- wynik single: jedna kostka ułożona albo nie ---- */
+function setSingle(sv, ok){ sv.n=1; sv.ok=ok?1:0; sv.p=ok?0:-1; sv.fail=ok?[]:[0]; }
+function afterAttempt(sess, sv){
+  sess.solves.push(sv); TM.lastSolveId=sv.id; anaMark(); setTimerState("idle"); newMbldSet(); renderSide(); renderLast(); renderTimerIdle(); timerEl().textContent=fmt(sv.t); saveDB();
+}
+function openSingleResult(r){
+  const sess=cur(), ms=TS.mset, d=$("dlgMbld"), plan=MB.copy(planOf(sess));
+  d.innerHTML=`<div class="dlghead"><div><div class="small muted">Single · ${esc(cubeNames(plan)[0])}</div><div class="bigres">${fmt(r.t)}</div>${r.m!=null?`<div class="small muted">memo ${fmt(r.m)} · wykonanie ${fmt(r.t-r.m)}</div>`:""}</div></div>
+    <div class="row" style="margin-top:10px"><input type="text" id="mCmt" placeholder="komentarz (opcjonalnie)" style="flex:1"></div>
+    <div class="dlgfoot"><button data-discard class="danger">Odrzuć próbę</button><span class="spacer"></span><button data-dnf>DNF (Ctrl+3)</button><button data-save class="primary">Ułożona (Enter)</button></div>`;
+  const save=ok=>{ const sv={id:uid(), t:r.t, m:r.m, d:Date.now(), s:ms ? ms.list.filter(Boolean) : [], c:d.querySelector("#mCmt").value||"", pl:plan}; setSingle(sv,ok); closeDlg(d); afterAttempt(sess,sv); };
+  d.querySelector("[data-save]").onclick=()=>save(true); d.querySelector("[data-dnf]").onclick=()=>save(false);
+  d.querySelector("[data-discard]").onclick=()=>{ if(confirm("Odrzucić tę próbę (nie zostanie zapisana)?")){ closeDlg(d); setTimerState("idle"); renderTimerIdle(); } };
+  d.onkeydown=e=>{ if(e.key==="Enter" && e.target.tagName!=="BUTTON"){ e.preventDefault(); save(true); } else if(e.ctrlKey && e.key==="3"){ e.preventDefault(); save(false); } };
+  d.oncancel=e=>e.preventDefault();
+  openDlg(d); setTimeout(()=>d.querySelector("[data-save]").focus(), 30);
+}
+/* ---- nowa sesja MBLD: typ i nazwa ---- */
+function kindFolder(kind){ // folder typu sesji; poznajemy go po znaczniku, więc można mu zmienić nazwę
+  const own=DB.folders.filter(f=>f.event==="333mbf" && !f.auto), name=KINDS[kind].name;
+  let f=own.find(x=>x.kind===kind) || own.find(x=>!x.kind && spNorm(x.name)===spNorm(name)) || addFolder(name,"333mbf"); f.kind=kind; return f;
+}
+function createMbldSession(fid){
+  const d=$("dlgEdit"), count=k=>DB.sessions.filter(s=>kindOf(s)===k).length+1; let kind=kindOf(cur())||"pack", typed=false;
+  d.innerHTML=`<div class="dlghead"><div><h3>Nowa sesja MBLD</h3></div><button data-x>✕</button></div>
+    ${Object.entries(KINDS).map(([k,v])=>`<label class="trchoice"><input type="radio" name="mbKind" value="${k}" ${k===kind?"checked":""}> <b>${v.name}</b> <span class="small muted">${v.note}</span></label>`).join("")}
+    <label class="ctl" style="margin-top:12px">Nazwa <input type="text" id="mbName" maxlength="80"></label>
+    <p class="note" id="mbWhere"></p>
+    <div class="dlgfoot"><button data-x2>Anuluj</button><button data-ok class="primary">Utwórz</button></div>`;
+  const q=s=>d.querySelector(s), upd=()=>{ if(!typed) q("#mbName").value=`${KINDS[kind].name} ${count(kind)}`; const f=foldById(fid) || DB.folders.find(x=>x.event==="333mbf" && x.kind===kind); q("#mbWhere").textContent=`Trafi do folderu „${f?f.name:KINDS[kind].name}”. Możesz ją potem przenieść, typ zostaje.`; };
+  d.querySelectorAll("[name=mbKind]").forEach(r=>r.onchange=()=>{ kind=r.value; upd(); });
+  q("#mbName").oninput=()=>{ typed=true; }; q("[data-x]").onclick=q("[data-x2]").onclick=()=>closeDlg(d);
+  const ok=()=>{ const s=newSession(q("#mbName").value.trim()||KINDS[kind].name, "333mbf"); s.opts={n:KINDS[kind].n, kind}; s.fid=fid||kindFolder(kind).id; closeDlg(d); DB.sessions.push(s); enterSession(s.id); anaMark(); };
+  q("[data-ok]").onclick=ok;
+  d.onkeydown=e=>{ if(e.key==="Enter" && !["BUTTON"].includes(e.target.tagName)){ e.preventDefault(); ok(); } };
+  d.onclose=()=>{ d.onkeydown=null; d.onclose=null; };
+  upd(); openDlg(d); setTimeout(()=>q("#mbName").select(),30);
+}
+function enterSession(id){ switchSession(id); autoPrep(); }
 
 /* ===================== timer ===================== */
 const TM = {st:"idle", t0:0, memo:null, holdT:null, raf:null, lastSolveId:null};
@@ -362,7 +691,7 @@ function fmtRun(ms){
   if(TM.st==="running"){ if(u==="none") return "układanie"; if(u==="sec") return fmt(ms,{noCs:true}); if(u==="tenth"){ const s=fmt(ms); return s.slice(0,-1); } }
   return fmt(ms);
 }
-function mbldLimitHint(ms){ const n=cur().opts.n||10, lim=Math.min(60,10*n)*60000; if(ms>lim) $("timerHint").innerHTML=`<span class="warn">przekroczony limit ${lim/60000} min</span>`; }
+function mbldLimitHint(ms){ if(isSingle(cur())) return; const lim=wcaLimit(cur().opts.n||10)*60000; if(ms>lim) $("timerHint").innerHTML=`<span class="warn">przekroczony limit ${lim/60000} min</span>`; }
 function hitDuringRun(){
   const now=performance.now()-TM.t0;
   if(SET.split && TM.memo==null){ TM.memo=now; $("timerSub").textContent = "memo "+fmt(now); $("timerHint").textContent="dowolny klawisz = stop"; return; }
@@ -375,7 +704,8 @@ function stopRun(ms){
   $("timerSub").textContent = memo!=null ? `memo ${fmt(memo)} · wykonanie ${fmt(total-memo)}` : "";
   $("timerHint").textContent = "";
   const sess=cur();
-  if(isM(sess)) openMbldResult({t:total, m:memo});
+  if(isSingle(sess)) openSingleResult({t:total, m:memo});
+  else if(isM(sess)) openMbldResult({t:total, m:memo});
   else { const sv={id:uid(), t:total, m:memo, p:0, d:Date.now(), s: TS.scr ? TS.scr.s : "", c:""}; if(TS.scr && TS.scr.how) sv.g=TS.scr.how; addSolve3(sv); if(SET.postDlg) setTimeout(()=>postSolve(sess, sv), 0); }
 }
 function cancelRun(){ cancelAnimationFrame(TM.raf); setTimerState("idle"); timerEl().textContent="—"; $("timerSub").textContent="przerwano (bez zapisu)"; $("timerHint").textContent=""; }
@@ -607,8 +937,8 @@ function analyzeInAnalyzer(sv){
 /* ===================== MBLD: wynik po ułożeniu ===================== */
 function openMbldResult(r){
   const sess=cur(), ms=TS.mset, n = sess.opts.n||10;
-  const list = ms && ms.sess===sess.id ? ms.list.slice() : [];
-  const lim = Math.min(60, 10*n)*60000;
+  const list = ms && ms.sess===sess.id && ms.ready===ms.n ? ms.list.slice() : [], plan=MB.copy(planOf(sess)), names=cubeNames(plan);
+  const lim = wcaLimit(n)*60000;
   const st = {fail:new Set(), ok:n};
   const d=$("dlgMbld");
   const draw = () => {
@@ -620,16 +950,16 @@ function openMbldResult(r){
         <label class="ctl">Ułożone kostki <input type="number" id="mOk" min="0" max="${n}" value="${okN}" style="width:90px"></label>
         <span class="note" style="margin:0">albo kliknij kostki, które <b>nie</b> zostały ułożone (zapamiętane do analizy):</span>
       </div>
-      <div class="cubegrid">${Array.from({length:n},(_,i)=>`<button class="cubebtn ${st.fail.has(i)?"fail":""}" data-c="${i}">${i+1}<small>${st.fail.has(i)?"nieułożona":"ułożona"}</small></button>`).join("")}</div>
-      ${list.length<n?`<p class="note warn">Zestaw miał ${list.length}/${n} scrambli w chwili startu — zapisuję te, które są.</p>`:""}
+      <div class="cubegrid">${Array.from({length:n},(_,i)=>`<button class="cubebtn ${st.fail.has(i)?"fail":""}" data-c="${i}">${esc(names[i]||i+1)}<small>${st.fail.has(i)?"nieułożona":"ułożona"}</small></button>`).join("")}</div>
+      ${list.length<n?`<p class="note warn">Scramble nie zdążyły się wygenerować przed startem, więc ta próba zapisze się bez nich.</p>`:""}
       <div class="row" style="margin-top:10px"><input type="text" id="mCmt" placeholder="komentarz (opcjonalnie)" style="flex:1"></div>
       <div class="dlgfoot"><button data-discard class="danger">Odrzuć podejście</button><span class="spacer"></span><button data-dnf>Zapisz jako DNF</button><button data-save class="primary">Zapisz (Enter)</button></div>`;
     const okIn=d.querySelector("#mOk");
     okIn.oninput=()=>{ const v=Math.max(0,Math.min(n, Math.round(+okIn.value||0))); st.ok=v; if(st.fail.size!==n-v) st.fail.clear(); draw(); const o=d.querySelector("#mOk"); o.focus(); o.setSelectionRange(o.value.length,o.value.length); };
     d.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{ const i=+b.dataset.c; st.fail.has(i)?st.fail.delete(i):st.fail.add(i); st.ok=n-st.fail.size; draw(); });
     const save = (dnfAll) => {
-      const sv = {id:uid(), t:r.t, m:r.m, p: dnfAll?-1:0, d:Date.now(), s:list, n, ok: st.ok, fail: st.fail.size===n-st.ok && st.fail.size ? [...st.fail].sort((a,b)=>a-b) : (st.ok===n?[]:null), c: d.querySelector("#mCmt").value||"", over: r.t>lim || undefined};
-      sess.solves.push(sv); TM.lastSolveId=sv.id; saveDB(); anaMark(); closeDlg(d); setTimerState("idle"); newMbldSet(); renderSide(); renderLast(); renderTimerIdle(); timerEl().textContent=fmt(r.t);
+      const sv = {id:uid(), t:r.t, m:r.m, p: dnfAll?-1:0, d:Date.now(), s:list, n, ok: st.ok, fail: st.fail.size===n-st.ok && st.fail.size ? [...st.fail].sort((a,b)=>a-b) : (st.ok===n?[]:null), c: d.querySelector("#mCmt").value||"", over: r.t>lim || undefined, pl:plan};
+      closeDlg(d); afterAttempt(sess, sv); if(kindOf(sess)==="pack") autoPrep();
     };
     d.querySelector("[data-save]").onclick=()=>save(false);
     d.querySelector("[data-dnf]").onclick=()=>save(true);
@@ -653,14 +983,15 @@ function switchEvent(ev){
   SP.sel.clear(); DB.lastByEv = DB.lastByEv || {}; DB.lastByEv[cur().event]=DB.cur;
   let s = DB.sessions.find(x=>x.id===DB.lastByEv[ev] && x.event===ev) || DB.sessions.find(x=>x.event===ev && (SET.showImported || !x.src));
   if(!s){ s=newSession(EV[ev], ev); DB.sessions.push(s); anaMark(); }
-  switchSession(s.id);
+  enterSession(s.id);
 }
 function switchSession(id){
   DB.cur=id; saveDB(); TM.lastSolveId=null; TS.scr=null; TS.hist=[];
-  if(!isM(cur())){ TS.mset=null; cancelJob(TS.mjob); TS.mjob=null; nextScramble(); } else renderScramble();
+  if(!isM(cur())){ TS.mset=null; cancelJob(TS.mjob); TS.mjob=null; nextScramble(); } else syncSet();
   renderAllTimer();
 }
 function createSession(event, fid){
+  if(event==="333mbf"){ closePanel(); createMbldSession(fid); return; }
   const name = prompt(`Nazwa nowej sesji ${EV[event]}:`, `${EV[event]} ${DB.sessions.filter(s=>s.event===event).length+1}`);
   if(name==null) return;
   const s=newSession(name.trim()||EV[event], event), to=fid||newSessionFid(event); if(to) s.fid=to;
@@ -873,7 +1204,7 @@ function bindPanel(){
   window.addEventListener("resize", placePanel);
   document.addEventListener("scroll", e=>{ if(SP.open && !(e.target.closest && e.target.closest("#sessPanel"))) placePanel(); }, true);
   $("spQ").oninput=()=>{ SP.q=$("spQ").value; L.scrollTop=0; renderPanel(); };
-  $("spQ").onkeydown=e=>{ if(e.key!=="Enter" || !SP.q.trim()) return; const r=L.querySelector("[data-s]"); if(r){ e.preventDefault(); closePanel(); switchSession(r.dataset.s); } };
+  $("spQ").onkeydown=e=>{ if(e.key!=="Enter" || !SP.q.trim()) return; const r=L.querySelector("[data-s]"); if(r){ e.preventDefault(); closePanel(); enterSession(r.dataset.s); } };
   $("spNewF").onclick=()=>{ const f=askFolder(); if(!f) return; SP.q=$("spQ").value=""; renderPanel(); const el=[...L.querySelectorAll("[data-f]")].find(x=>x.dataset.f===f.id); if(el) el.scrollIntoView({block:"nearest"}); };
   $("spMove").onclick=e=>{ const r=e.currentTarget.getBoundingClientRect(); moveMenu(r.left, r.bottom+4, [...SP.sel]); };
   $("spUnsel").onclick=()=>{ SP.sel.clear(); renderPanel(); };
@@ -887,7 +1218,7 @@ function bindPanel(){
     if(e.shiftKey && SP.anchor){ const all=[...L.querySelectorAll("[data-s]:not([data-box=pin])")].map(x=>x.dataset.s), a=all.indexOf(SP.anchor), b=all.indexOf(id);
       if(a>=0 && b>=0) for(let i=Math.min(a,b);i<=Math.max(a,b);i++) SP.sel.add(all[i]); renderPanel(); return; }
     if(e.ctrlKey || e.metaKey || e.shiftKey){ if(SP.sel.has(id)) SP.sel.delete(id); else SP.sel.add(id); SP.anchor=id; renderPanel(); return; }
-    closePanel(); if(id!==DB.cur) switchSession(id);
+    closePanel(); if(id!==DB.cur) enterSession(id);
   };
   L.oncontextmenu=e=>{ const row=e.target.closest("[data-s]"), fo=e.target.closest("[data-f]"); if(!row && !fo) return; e.preventDefault(); if(row) sessMenu(e.clientX, e.clientY, row.dataset.s); else foldMenu(e.clientX, e.clientY, fo.dataset.f); };
   L.ondragstart=e=>{
@@ -925,7 +1256,7 @@ function kvTable(items){ // [klucz, wartość] po dwie pary w wierszu
 function renderStats(){
   const sess=cur(), el=$("tStats"), sv=sess.solves;
   const avg = a => a.length ? a.reduce((x,y)=>x+y,0)/a.length : null;
-  if(isM(sess)){
+  if(!isTimed(sess)){
     const rs=sv.map(mbldRes), known=rs.filter(r=>r.known);
     const succ=rs.filter(r=>r.known && !r.dnf).length;
     const bestS = sv.filter(s=>mbldKey(s)!==Infinity).sort((a,b)=>mbldKey(a)-mbldKey(b))[0];
@@ -971,8 +1302,8 @@ function renderList(){
   if(!sv.length){ t.innerHTML=`<tr><td class="muted" style="font-family:inherit;padding:12px">Brak ułożeń w tej sesji.</td></tr>`; return; }
   const from=Math.max(0, sv.length-listLimit);
   let rows="";
-  rows += isM(sess) ? `<thead><tr><th>#</th><th>Wynik</th><th>Punkty</th></tr></thead><tbody>` : `<thead><tr><th>#</th><th>Czas</th><th>Memo</th><th>EXE</th></tr></thead><tbody>`;
-  if(isM(sess)){
+  rows += !isTimed(sess) ? `<thead><tr><th>#</th><th>Wynik</th><th>Punkty</th></tr></thead><tbody>` : `<thead><tr><th>#</th><th>Czas</th><th>Memo</th><th>EXE</th></tr></thead><tbody>`;
+  if(!isTimed(sess)){
     const best = sv.filter(s=>mbldKey(s)!==Infinity).sort((a,b)=>mbldKey(a)-mbldKey(b))[0];
     for(let i=sv.length-1;i>=from;i--){ const s=sv[i], r=mbldRes(s);
       rows += `<tr data-i="${i}" class="${r.dnf?"dnf":""} ${s===best?"best":""}" title="${esc(fmtDate(s.d))}${s.c?"\n"+esc(s.c):""}"><td class="n">${i+1}</td><td class="r">${esc(mbldStr(s))}</td><td class="sub">${r.known?r.pts+" pkt":""}</td></tr>`; }
@@ -987,7 +1318,7 @@ function renderList(){
   t.onclick = e => { const tr=e.target.closest("tr"); if(!tr || tr.parentNode.tagName==="THEAD") return; if(tr.hasAttribute("data-more")){ listLimit+=listLimit<50?40:200; renderList(); return; } if(tr.dataset.i!=null) openSolve(sess, sv[+tr.dataset.i]); };
 }
 function renderSessOpts(){
-  const s=cur(); $("sessName").value=s.name;
+  const s=cur(); $("sessName").value=s.name; $("sessKindRow").classList.toggle("hidden", !isM(s)); $("sessKind").value=kindOf(s)||"";
   const first=s.solves[0], last=s.solves[s.solves.length-1];
   $("sessInfo").innerHTML = `${EV[s.event]} · ${s.solves.length} ${isM(s)?"podejść":"ułożeń"}${first?` · ${fmtDate(first.d).slice(0,10)} → ${fmtDate(last.d).slice(0,10)}`:""}${s.src?` · zaimportowana (${esc(s.src.from||"csTimer")})`:""}`;
 }
@@ -996,7 +1327,7 @@ function renderAllTimer(){ applyWidgets(); renderSide(); renderScramble(); rende
 
 /* ===================== szczegóły ułożenia ===================== */
 function openSolve(sess, sv){
-  const d=$("dlgSolve"), M=isM(sess), idx=sess.solves.indexOf(sv);
+  const d=$("dlgSolve"), M=isM(sess), one=M && (sv.n||(sv.s||[]).length)===1, idx=sess.solves.indexOf(sv);
   const draw = () => {
     let body="";
     if(M){
@@ -1004,12 +1335,12 @@ function openSolve(sess, sv){
       body = `<div class="bigres ${r.dnf?"dnf":""}">${esc(mbldStr(sv))}</div>
         <div class="small muted">${fmtDate(sv.d)}${r.known?` · punkty ${r.pts} · ${fmt(sv.t/r.n)} / kostkę`:""}${sv.m!=null?` · memo ${fmt(sv.m)} · wykonanie ${fmt(sv.t-sv.m)}`:""}${sv.over?` · <span class="warn">po limicie czasu</span>`:""}</div>
         <div class="row" style="margin-top:12px;gap:10px;align-items:flex-end">
-          <label class="ctl">Ułożone <input type="number" id="sdOk" min="0" max="${r.n}" value="${r.ok??""}" style="width:80px"></label>
-          <label class="ctl">z <input type="number" id="sdN" min="2" max="200" value="${r.n}" style="width:80px"></label>
+          ${one?"":`<label class="ctl">Ułożone <input type="number" id="sdOk" min="0" max="${r.n}" value="${r.ok??""}" style="width:80px"></label>
+          <label class="ctl">z <input type="number" id="sdN" min="2" max="200" value="${r.n}" style="width:80px"></label>`}
           <label class="ctl">Czas <input type="text" id="sdT" value="${esc(fmt(sv.t))}" style="width:110px"></label>
-          <label class="small muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="sdDnf" ${sv.p===-1?"checked":""}> DNF</label>
+          <label class="small muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="sdDnf" ${sv.p===-1 || (one && r.dnf)?"checked":""}> DNF</label>
         </div>
-        ${(sv.s||[]).length?`<p class="note">Kliknij scramble, żeby oznaczyć kostkę jako nieułożoną (do analizy MBLD).</p>${scrListHtml(sv.s, sv.fail, true)}`:`<p class="note">Brak zapisanych scrambli tego podejścia.</p>`}`;
+        ${(sv.s||[]).length?`<p class="note">Kliknij scramble, żeby oznaczyć kostkę jako nieułożoną (do analizy MBLD).</p>${scrListHtml(sv.s, sv.fail, true, null, solveNames(sv))}`:`<p class="note">Brak zapisanych scrambli tego podejścia.</p>`}`;
     } else {
       const v=val3(sv);
       body = `<div class="bigres ${v===Infinity?"dnf":""}">${v===Infinity?`DNF <span class="muted" style="font-size:20px">(${fmt(sv.t)})</span>`:fmt(v)+(sv.p===2000?"+":"")}</div>
@@ -1030,14 +1361,15 @@ function openSolve(sess, sv){
     if(!M) dnfReasonBind(d, sv, ()=>renderList());
     d.querySelectorAll(".one").forEach(fitLine);
     d.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>{ sv.p=+b.dataset.p; saveDB(); anaMark(); renderSide(); renderLast(); draw(); });
-    if(M) d.querySelectorAll(".scrlist li").forEach((li,i)=>{ li.style.cursor="pointer"; li.onclick=()=>{ const f=new Set(sv.fail||[]); f.has(i)?f.delete(i):f.add(i); sv.fail=[...f].sort((a,b)=>a-b); sv.ok=(sv.n||sv.s.length)-sv.fail.length; saveDB(); anaMark(); renderSide(); renderLast(); draw(); }; });
+    if(M) d.querySelectorAll(".scrlist li").forEach((li,i)=>{ li.style.cursor="pointer"; li.onclick=()=>{ const f=new Set(sv.fail||[]); f.has(i)?f.delete(i):f.add(i); sv.fail=[...f].sort((a,b)=>a-b); sv.ok=(sv.n||sv.s.length)-sv.fail.length; if(one) setSingle(sv, sv.ok===1); saveDB(); anaMark(); renderSide(); renderLast(); draw(); }; });
     d.querySelector("[data-del]").onclick=()=>{ if(delSolve(sess, sv, true)) closeDlg(d); };
     const an=d.querySelector("[data-ana]"); if(an) an.onclick=()=>{ closeDlg(d); analyzeInAnalyzer(sv); };
     const um=d.querySelector("[data-um]"); if(um) um.onclick=()=>{ closeDlg(d); askMemo(sess, sv, ()=>openSolve(sess, sv)); };
     d.querySelector("[data-save]").onclick=()=>{
       const t=parseTime(d.querySelector("#sdT").value); if(t==null||Number.isNaN(t)){ toast("Nie rozumiem czasu"); return; }
       sv.t=t; sv.c=d.querySelector("#sdC").value;
-      if(M){ const n=Math.max(2,Math.round(+d.querySelector("#sdN").value||sv.n)); const okv=d.querySelector("#sdOk").value; sv.n=n; sv.ok= okv===""?null:Math.max(0,Math.min(n,Math.round(+okv))); sv.p=d.querySelector("#sdDnf").checked?-1:0;
+      if(one) setSingle(sv, !d.querySelector("#sdDnf").checked);
+      else if(M){ const n=Math.max(2,Math.round(+d.querySelector("#sdN").value||sv.n)); const okv=d.querySelector("#sdOk").value; sv.n=n; sv.ok= okv===""?null:Math.max(0,Math.min(n,Math.round(+okv))); sv.p=d.querySelector("#sdDnf").checked?-1:0;
         if(sv.fail && sv.ok!=null && sv.fail.length!==n-sv.ok) sv.fail=null; }
       else { const m=d.querySelector("#sdM").value.trim(); if(m){ const mm=parseTime(m); if(mm==null||Number.isNaN(mm)||mm>t){ toast("Memo musi być krótsze od czasu"); return; } sv.m=mm; } else sv.m=null; }
       saveDB(); anaMark(); renderSide(); renderLast(); closeDlg(d); };
@@ -1045,15 +1377,15 @@ function openSolve(sess, sv){
   draw(); openDlg(d); d.querySelectorAll(".one").forEach(fitLine);
 }
 function addManual(){
-  const sess=cur(), M=isM(sess), d=$("dlgEdit");
+  const sess=cur(), M=!isTimed(sess), one=isSingle(sess), d=$("dlgEdit");
   d.innerHTML = `<div class="dlghead"><div><div class="small muted">${esc(sess.name)}</div><h3>Dodaj ${M?"podejście MBLD":"ułożenie"} ręcznie</h3></div><button data-x>✕</button></div>
     <div class="row" style="gap:10px;margin-top:8px;align-items:flex-end">
       <label class="ctl">Czas <input type="text" id="amT" placeholder="${M?"45:12.3":"24.37"}" style="width:110px"></label>
       <label class="ctl">Memo (opcjonalnie) <input type="text" id="amM" style="width:110px"></label>
       ${M?`<label class="ctl">Ułożone <input type="number" id="amOk" style="width:80px"></label><label class="ctl">z <input type="number" id="amN" value="${sess.opts.n||10}" style="width:80px"></label>`
-         :`<label class="ctl">Wynik <select id="amP"><option value="0">OK</option><option value="2000">+2</option><option value="-1">DNF</option></select></label>`}
+         :`<label class="ctl">Wynik <select id="amP"><option value="0">OK</option>${one?"":`<option value="2000">+2</option>`}<option value="-1">DNF</option></select></label>`}
     </div>
-    ${M?"":`<label class="ctl" style="margin-top:10px">Scramble <textarea id="amS" class="inp" rows="2">${esc(TS.scr?TS.scr.s:"")}</textarea></label>`}
+    ${M||one?"":`<label class="ctl" style="margin-top:10px">Scramble <textarea id="amS" class="inp" rows="2">${esc(TS.scr?TS.scr.s:"")}</textarea></label>`}
     <div class="dlgfoot"><button data-x2>Anuluj</button><button data-ok class="primary">Dodaj</button></div>`;
   d.querySelector("[data-x]").onclick=d.querySelector("[data-x2]").onclick=()=>closeDlg(d);
   d.querySelector("[data-ok]").onclick=()=>{
@@ -1061,6 +1393,7 @@ function addManual(){
     const mv=d.querySelector("#amM").value.trim(), m = mv ? parseTime(mv) : null; if(m!=null && (Number.isNaN(m)||m>t)){ toast("Złe memo"); return; }
     if(M){ const n=Math.max(2,Math.round(+d.querySelector("#amN").value||10)), okv=d.querySelector("#amOk").value;
       sess.solves.push({id:uid(), t, m, p:0, d:Date.now(), s:[], n, ok: okv===""?null:Math.max(0,Math.min(n,Math.round(+okv))), fail:null, c:"ręcznie"}); }
+    else if(one){ const sv={id:uid(), t, m, d:Date.now(), s:[], c:"ręcznie"}; setSingle(sv, d.querySelector("#amP").value==="0"); sess.solves.push(sv); }
     else { const s=d.querySelector("#amS").value.trim().replace(/\s+/g," "); sess.solves.push({id:uid(), t, m, p:+d.querySelector("#amP").value, d:Date.now(), s, c:""}); if(TS.scr && s===TS.scr.s) nextScramble(); }
     saveDB(); anaMark(); closeDlg(d); renderSide(); };
   openDlg(d); setTimeout(()=>d.querySelector("#amT").focus(),30);
@@ -1182,7 +1515,7 @@ function importFolders(list){ // zwraca mapę: id folderu w kopii -> id folderu 
   for(const f of list){
     if(!f || !f.id || !EV[f.event]) continue;
     let x=DB.folders.find(y=>y.event===f.event && (y.id===f.id || (f.auto && y.auto===f.auto)));
-    if(!x){ x={id:String(f.id), name:String(f.name||"folder"), event:f.event, parent:null}; if(f.auto) x.auto=String(f.auto); DB.folders.push(x); fresh.push([x,f.parent]); }
+    if(!x){ x={id:String(f.id), name:String(f.name||"folder"), event:f.event, parent:null}; if(f.auto) x.auto=String(f.auto); if(KINDS[f.kind]) x.kind=f.kind; DB.folders.push(x); fresh.push([x,f.parent]); }
     map.set(f.id, x.id);
   }
   for(const [x,p] of fresh) x.parent=map.get(p)||null;
@@ -1201,6 +1534,9 @@ function importOwn(d){
   }
   autoFile(fresh); // kopia sprzed folderów
   if(Array.isArray(d.pins)) for(const id of d.pins) if(!DB.pins.includes(id) && DB.sessions.some(s=>s.id===id)) DB.pins.push(id);
+  if(d.palace && Array.isArray(d.palace.palaces) && (!DB.palace || d.palace.at>DB.palace.at)) DB.palace=d.palace;
+  for(const l of Array.isArray(d.layouts)?d.layouts:[]) if(l && !DB.layouts.some(x=>x.id===l.id)) DB.layouts.push(l);
+  normMbld();
   return rep;
 }
 function importCsv(name, text){
@@ -1221,6 +1557,7 @@ function importCsv(name, text){
 async function importFiles(files){
   const parts=[];
   for(const f of files){
+    if(/\.xlsx$/i.test(f.name)){ parts.push(await importPalace(f) ? `${f.name}: wczytano pałac` : `${f.name}: nie udało się wczytać pałacu`); continue; }
     try{
       const text=await f.text();
       if(/^\s*\{/.test(text)){
@@ -1230,7 +1567,7 @@ async function importFiles(files){
       } else { const r=importCsv(f.name, text); parts.push(`${f.name}: +${r.added} ułożeń`); }
     }catch(e){ parts.push(`${f.name}: błąd — ${e.message}`); }
   }
-  saveDB(); anaMark(); renderAllTimer();
+  saveDB(); anaMark(); if(isM(cur())) syncSet(); renderAllTimer(); renderPalaceInfo();
   const msg=parts.join(" · "); $("dMsg").textContent=msg; try{ $("importMsg").textContent=msg; }catch(e){}
   toast(msg, 6000);
 }
@@ -1247,7 +1584,7 @@ function exportCs(sessions){
   out.properties = {sessionData: JSON.stringify(meta)};
   return JSON.stringify(out);
 }
-const exportOwn = sessions => JSON.stringify({app:"bld-timer", v:1, exported:Date.now(), sessions, folders:DB.folders, pins:DB.pins});
+const exportOwn = sessions => JSON.stringify({app:"bld-timer", v:1, exported:Date.now(), sessions, folders:DB.folders, pins:DB.pins, layouts:DB.layouts, palace:DB.palace});
 
 /* ===================== analiza: integracja z analizatorem ===================== */
 let VIEW="timer", ANATAB="3bld", anaDataDirty=true;
@@ -1302,7 +1639,7 @@ function anaScope(kind){
 /* ===================== analiza MBLD ===================== */
 function mbldAttempts(){
   const scope=$("mScope").value, c=cur(), from=$("mFrom").value, to=$("mTo").value;
-  const sess = scope==="cur" && isM(c) ? [c] : DB.sessions.filter(isM);
+  const sess = scope==="cur" && isM(c) ? [c] : DB.sessions.filter(s=>isM(s) && (KINDS[scope] ? kindOf(s)===scope : !isSingle(s)));
   const out=[]; for(const s of sess) for(const sv of s.solves){ const dd=fmtDate(sv.d).slice(0,10); if((from&&dd<from)||(to&&dd>to)) continue; out.push({sess:s, sv, r:mbldRes(sv)}); }
   out.sort((a,b)=>a.sv.d-b.sv.d); return out;
 }
@@ -1559,7 +1896,7 @@ function renderDnfSet(){
 function renderSettings(){ renderDnfSet(); for(const b of ["UFR","UFL","UBR","UBL"]) $("sw"+b).value = SET.swap[b]||"";
   $("setTheme").value=document.documentElement.dataset.theme||"dim"; $("setAskMemo").checked=!!SET.askMemo; $("setShowImp").checked=!!SET.showImported;
   $("setUiFont").value=SET.uiFont; $("setTimerFont").value=SET.timerFont; $("setTimerSize").value=SET.timerSize; $("setScrFont").value=SET.scrFont; $("setScrSize").value=SET.scrSize;
-  $("setHold").value=SET.hold; $("setUpdate").value=SET.update; $("setSplit").value=SET.split?"1":"0"; $("setHide").value=SET.hideUi?"1":"0"; $("setRot").value=SET.rot?"1":"0"; $("setReveal").value=SET.reveal?"1":"0"; $("setPostDlg").value=SET.postDlg?"1":"0"; $("setShowNet").value=SET.showNet?"1":"0"; $("setShowHist").value=SET.showHist?"1":"0";
+  $("setHold").value=SET.hold; $("setUpdate").value=SET.update; $("setSplit").value=SET.split?"1":"0"; $("setHide").value=SET.hideUi?"1":"0"; $("setRot").value=SET.rot?"1":"0"; $("setReveal").value=SET.reveal?"1":"0"; $("setPostDlg").value=SET.postDlg?"1":"0"; $("setPrep").value=SET.mbldPrep?"1":"0"; renderPalaceInfo(); $("setShowNet").value=SET.showNet?"1":"0"; $("setShowHist").value=SET.showHist?"1":"0";
 }
 function bindSettings(){
   const on=(id,fn)=>$(id).addEventListener("change", ()=>{ fn($(id).value); saveSet(); });
@@ -1569,7 +1906,7 @@ function bindSettings(){
   on("setHide", v=>SET.hideUi=v==="1");
   on("setRot", v=>{ SET.rot=v==="1"; $("sRot").checked=SET.rot; TS.pool=[]; refill(); });
   on("setReveal", v=>{ SET.reveal=v==="1"; renderLast(); });
-  on("setPostDlg", v=>SET.postDlg=v==="1");
+  on("setPostDlg", v=>SET.postDlg=v==="1"); on("setPrep", v=>SET.mbldPrep=v==="1");
   on("setShowNet", v=>{ SET.showNet=v==="1"; applyWidgets(); }); on("setShowHist", v=>{ SET.showHist=v==="1"; applyWidgets(); });
   $("tWidgets").addEventListener("click", e=>{ const b=e.target.closest("[data-wx]"); if(!b) return; SET[b.dataset.wx]=false; saveSet(); applyWidgets(); toast("Ukryto — przywrócisz w Ustawieniach → Timer"); });
   applyWidgets();
@@ -1593,7 +1930,7 @@ function bindSettings(){
   $("dExportCs").onclick=()=>download(`bld_timer_cstimer_${stamp()}.txt`, exportCs(DB.sessions));
   $("dExportJson").onclick=()=>download(`bld_timer_kopia_${stamp()}.json`, exportOwn(DB.sessions), "application/json");
   $("dClear").onclick=()=>{ if(!confirm("Usunąć WSZYSTKIE sesje i ułożenia z tej przeglądarki? Tego nie da się cofnąć.")) return; if(!confirm("Na pewno? Najpierw zrób kopię (przyciski obok).")) return;
-    DB={v:1, sessions:[], cur:null, folders:[], pins:[]}; DB.sessions.push(newSession("3BLD","333ni")); DB.sessions.push(newSession("MBLD","333mbf")); DB.cur=DB.sessions[0].id; saveDB(true); anaMark(); switchSession(DB.cur); toast("Dane usunięte"); };
+    DB={v:1, sessions:[], cur:null, folders:[], pins:[], layouts:[], palace:null}; DB.sessions.push(newSession("3BLD","333ni")); DB.sessions.push(newSession("MBLD","333mbf")); DB.cur=DB.sessions[0].id; saveDB(true); anaMark(); switchSession(DB.cur); renderPalaceInfo(); toast("Dane usunięte"); };
 }
 
 /* ===================== start ===================== */
@@ -1612,7 +1949,7 @@ async function boot(){
   // po zmianie schematu oznaczeń odśwież widoki timera i scramblera
   $("schemeApply").addEventListener("click", ()=>setTimeout(()=>{ renderLast(); renderFilters(); }, 0));
   // sesje
-  bindPanel();
+  bindPanel(); bindPrep();
   $("evBar").onclick = e => { const b=e.target.closest("button[data-ev]"); if(b && !b.disabled) switchEvent(b.dataset.ev); };
   $("sessNew").onclick = () => createSession(isM(cur())?"333mbf":"333ni");
   $("sessMore").onclick = () => { $("sessOpts").classList.toggle("hidden"); renderSessOpts(); };
@@ -1628,10 +1965,13 @@ async function boot(){
   $("scrPrev").onclick = () => prevScramble();
   $("scrEdit").onclick = editScramble;
   $("scrCopy").onclick = async () => { if(TS.scr){ await copyText(TS.scr.s); toast("Skopiowano scramble"); } };
-  $("mbldN").addEventListener("change", ()=>{ const s=cur(); s.opts.n=Math.max(2,Math.min(100,Math.round(+$("mbldN").value||10))); saveDB(); newMbldSet(); });
-  $("mbldShow").onclick = showMbldList;
-  $("mbldPrint").onclick = () => { if(TS.mset) printList(TS.mset.list); };
-  $("mbldNew").onclick = () => { if(!TS.mset || confirm("Wygenerować nowy zestaw scrambli?")) newMbldSet(); };
+  $("mbldN").addEventListener("change", ()=>{ const s=cur(); MB.setCount(planOf(s), DB.palace, +$("mbldN").value); syncSet(); });
+  $("sessKind").onchange = () => { const s=cur(), k=$("sessKind").value;
+    if(k==="single" && s.solves.some(x=>(x.n||(x.s||[]).length)!==1)){ toast("Ta sesja ma próby na więcej kostek, więc nie może być typu Single"); renderSessOpts(); return; }
+    if(k) s.opts.kind=k; else delete s.opts.kind; syncSet(); renderAllTimer(); };
+  $("mbldPrep").onclick = openPrep;
+  $("mbldPrint").onclick = () => { if(TS.mset && TS.mset.ready===TS.mset.n) printMbld(); else toast("Scramble jeszcze się generują"); };
+  $("mbldNew").onclick = () => { if(isSingle(cur()) || confirm("Wygenerować nowy zestaw scrambli? Obecne przepadną.")) newMbldSet(); };
   // scrambler
   $("sGo").onclick = runScrList;
   $("sCancel").onclick = () => { cancelJob(SF.job); SF.job=null; $("sCancel").classList.add("hidden"); $("sBar").classList.add("hidden"); if(SF.results.length) ["sCopy","sTxt","sTrain"].forEach(id=>$(id).classList.remove("hidden")); };
@@ -1650,7 +1990,7 @@ async function boot(){
     renderFilters(); toast(`Dodano ${add}${bad?`, pominięto ${bad} nieznanych`:""}`); };
   startWorker();
   renderAllTimer();
-  if(!isM(cur())) refill(); else newMbldSet();
+  if(!isM(cur())) refill(); else syncSet();
 }
 window.BLDTimer = {get DB(){return DB;}, get SET(){return SET;}, TS, TM, G, featOf, fmt, importFiles, exportCs, exportOwn, anaSync, showView, startTraining, mbldRes};
 boot().catch(e=>{ console.error(e); alert("Błąd startu: "+e.message); });

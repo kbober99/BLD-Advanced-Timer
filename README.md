@@ -10,6 +10,9 @@ Całość działa offline jako jeden plik `index.html`. Dane zapisują się tylk
 - Timer na spację z podziałem na memo i wykonanie. Po próbie otwiera się okno z czasem, przyciskami +2/DNF, powodem DNF, Twoim memo (pary, LTCT) i porównaniem z modelem.
 - Scramble random-state (cubejs, Kociemba) w orientacji WCA. Pod ręką masz siatkę scrambla i rozkład sukcesów.
 - MBLD: wynik (np. 8/10) podajesz po zatrzymaniu czasu, punkty liczone są według zasad WCA.
+- Typy sesji MBLD: Single, Paczka i Duża próba, każdy z własnym folderem.
+- Ekran przed próbą MBLD: liczba kostek, scramble podpisane miejscem w pałacu, wybór paczek lub ich części, przeciągana kolejność memo (z powtórkami) i układania, układy pod własną nazwą.
+- Pałace pamięci i pary liter wczytywane z pliku .xlsx. Dane zostają w przeglądarce i w pełnej kopii .json.
 - Scrambler z filtrami (liczba algów w wariancie podstawowym lub z floatami i LTCT, targety, flipy, twisty, cycle breaki, parity, float bufora rogów, pary memo, LTCT) i presetami.
 - Rzadkie filtry: gdy losowanie do skutku nie trafia, stan jest budowany od razu pod filtr z tym samym rozkładem. Każdy scramble pod filtr ma oznaczenie „wyszukany” albo „założony”.
 - Analiza segmentów (drzewo, pary, regresja), liczona na sesjach z timera i sesjach zaimportowanych.
@@ -28,6 +31,7 @@ python3 build.py            # zapisuje ../index.html
 - `src/app.js`, `app.css`, `shell.html` to aplikacja timera.
 - `src/engine.js` to silnik memo BLD (port skryptów Pythona).
 - `src/builder.js` buduje stany kostki pod rzadkie filtry.
+- `src/mbld.js` wczytuje pałace z .xlsx i trzyma logikę planu próby MBLD.
 - `src/worker.js` to generator scrambli działający w Web Workerze.
 - `src/analyzer_source.html` to analizator „BLD Segmenty”, wklejany i łatany w czasie budowania.
 - `src/vendor/cubejs` to [cubejs](https://github.com/ldez/cubejs) na licencji MIT.

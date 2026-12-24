@@ -51,6 +51,7 @@
     </div>
     <div id="sessOpts" class="sessopts hidden">
       <div class="row"><input type="text" id="sessName" placeholder="nazwa sesji"><button id="sessRename">Zmień nazwę</button></div>
+      <label class="row small muted hidden" id="sessKindRow">Typ sesji <select id="sessKind"><option value="">bez typu</option><option value="single">Single</option><option value="pack">Paczka</option><option value="big">Duża próba</option></select></label>
       <div class="row small muted" id="sessInfo"></div>
       <div class="row"><button id="sessExport">Eksport sesji</button><button id="sessDel" class="danger">Usuń sesję</button></div>
     </div>
@@ -72,8 +73,8 @@
       </div>
       <div id="scrText" class="scrtext muted">Ładowanie generatora…</div>
       <div id="mbldBar" class="mbldbar hidden">
-        <label class="small muted" style="display:flex;gap:6px;align-items:center">Liczba kostek <input type="number" id="mbldN" min="2" max="100" value="10"></label>
-        <button id="mbldShow">Pokaż scramble</button>
+        <button id="mbldPrep" class="primary">Przygotuj próbę</button>
+        <label id="mbldNBox" class="small muted">Liczba kostek <input type="number" id="mbldN" min="1" max="100" value="10"></label>
         <button id="mbldPrint">Drukuj</button>
         <button id="mbldNew">Nowy zestaw</button>
         <span id="mbldLimit" class="small muted"></span>
@@ -109,7 +110,7 @@
   <div id="anaM" class="hidden">
     <section class="panel">
       <div class="row">
-        <label class="ctl">Dane <select id="mScope"><option value="cur">bieżąca sesja MBLD</option><option value="all">wszystkie sesje MBLD</option></select></label>
+        <label class="ctl">Dane <select id="mScope"><option value="cur">bieżąca sesja MBLD</option><option value="all">wszystkie sesje MBLD (bez singli)</option><option value="pack">wszystkie paczki</option><option value="big">wszystkie duże próby</option><option value="single">wszystkie single</option></select></label>
         <label class="ctl">Od daty <input type="date" id="mFrom"></label>
         <label class="ctl">Do daty <input type="date" id="mTo"></label>
       </div>
@@ -222,7 +223,8 @@
       <label class="ctl">Orientacja w scramblu <select id="setRot"><option value="1">losowa (Rw/Fw + Uw, jak WCA)</option><option value="0">bez sufiksu</option></select></label>
       <label class="ctl">Siatka scrambla <select id="setShowNet"><option value="1">pokazuj</option><option value="0">ukryj</option></select></label>
       <label class="ctl">Rozkład sukcesów <select id="setShowHist"><option value="1">pokazuj</option><option value="0">ukryj</option></select></label>
-      <label class="ctl" title="Po każdej próbie 3BLD okno z czasem, +2/DNF/usuń, scramblem, Twoim memo (jeśli włączone w „Głęboka analiza”) i porównaniem z modelem Analizera">Okno po próbie <select id="setPostDlg"><option value="1">pokazuj</option><option value="0">nie pokazuj</option></select></label><span id="setReveal" class="hidden"></span>
+      <label class="ctl" title="Po każdej próbie 3BLD okno z czasem, +2/DNF/usuń, scramblem, Twoim memo (jeśli włączone w „Głęboka analiza”) i porównaniem z modelem Analizera">Okno po próbie <select id="setPostDlg"><option value="1">pokazuj</option><option value="0">nie pokazuj</option></select></label>
+      <label class="ctl" title="Otwiera się po wejściu do sesji typu Paczka lub Duża próba i po każdej zapisanej paczce. Zawsze otworzysz go przyciskiem „Przygotuj próbę”">Ekran przed próbą MBLD <select id="setPrep"><option value="1">otwieraj sam</option><option value="0">tylko przyciskiem</option></select></label><span id="setReveal" class="hidden"></span>
     </div>
     <label class="tog" style="margin-top:12px" title="Sesje zaimportowane z csTimera są zawsze dostępne w Analizie; tu decydujesz, czy widać je też na liście sesji w timerze. Sesje przeniesione do własnych folderów widać zawsze"><input type="checkbox" id="setShowImp"><span>Pokazuj foldery z importem csTimera na liście sesji w timerze</span></label>
     <p class="note">Sterowanie: przytrzymaj <kbd>spację</kbd> aż czas zrobi się zielony i puść — start memo. W trakcie: <kbd>spacja</kbd> (lub dowolny klawisz) kończy memo, kolejne naciśnięcie zatrzymuje. <kbd>Esc</kbd> przerywa układanie (bez zapisu). Po ułożeniu: <kbd>Ctrl</kbd>+<kbd>1</kbd> OK, <kbd>Ctrl</kbd>+<kbd>2</kbd> +2, <kbd>Ctrl</kbd>+<kbd>3</kbd> DNF, <kbd>Ctrl</kbd>+<kbd>Z</kbd> usuń ostatnie. Na telefonie: dotknij i przytrzymaj pole timera.</p>
@@ -246,12 +248,18 @@
   </section>
   <!--@@SCHEME_BOX@@-->
   <section class="panel">
+    <h3 class="h3">Pałace pamięci (MBLD)</h3>
+    <p class="note" style="margin:0 0 10px">Skoroszyt .xlsx z arkuszami pałaców (kolumny Paczka, Kostka, Pokój, Lokacja, Akcja) i listą par (Para, Obiekt, Postać). Plik jest czytany tylko w tej przeglądarce i nigdzie nie jest wysyłany, trafia za to do pełnej kopii .json. Po zmianach w pliku wczytaj go ponownie: układy i próby zostają.</p>
+    <div class="row" style="gap:8px"><button id="palLoad">Wczytaj plik .xlsx</button><button id="palDel" class="danger hidden">Usuń pałace</button></div>
+    <div id="palInfo"></div>
+  </section>
+  <section class="panel">
     <h3 class="h3">Dane</h3>
     <p class="note" style="margin:0 0 10px">Wszystko jest zapisywane tylko w tej przeglądarce (IndexedDB). Rób kopie zapasowe — szczególnie przed wyczyszczeniem danych przeglądarki.</p>
     <div class="row" style="gap:8px">
       <button id="dImport">Importuj (csTimer .txt / .csv / kopia BLD Timera)</button>
       <button id="dExportCs" title="Plik w formacie kopii zapasowej csTimera — da się go wczytać w csTimerze">Eksport do csTimera</button>
-      <button id="dExportJson" title="Pełna kopia (z wynikami MBLD i oznaczonymi kostkami)">Pełna kopia (.json)</button>
+      <button id="dExportJson" title="Pełna kopia: wyniki, foldery, układy MBLD i wczytane pałace">Pełna kopia (.json)</button>
       <span class="spacer"></span>
       <button id="dClear" class="danger">Usuń wszystkie dane</button>
     </div>
@@ -264,10 +272,11 @@
 <!-- ===================== DIALOGI ===================== -->
 <dialog id="dlgSolve" class="dlg"></dialog>
 <dialog id="dlgMbld" class="dlg"></dialog>
-<dialog id="dlgList" class="dlg"></dialog>
 <dialog id="dlgEdit" class="dlg"></dialog>
+<dialog id="dlgPrep" class="dlg dlgprep"></dialog>
 <dialog id="dlgPost" class="dlg dlgpost"></dialog>
-<input type="file" id="impFile" multiple accept=".txt,.json,.csv" class="hidden">
+<input type="file" id="impFile" multiple accept=".txt,.json,.csv,.xlsx" class="hidden">
+<input type="file" id="palFile" accept=".xlsx" class="hidden">
 <input type="file" id="presetFile" accept=".json" class="hidden">
 <input type="file" id="tagFile" accept=".txt" class="hidden">
 <div id="toast" class="toast"></div>
@@ -289,6 +298,9 @@
 </script>
 <script>
 /*@@ANA_JS@@*/
+</script>
+<script>
+/*@@MBLD@@*/
 </script>
 <script>
 /*@@APP_JS@@*/
