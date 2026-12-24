@@ -34,7 +34,7 @@ function parseTime(v){ // "24.37", "1:02.5", "1:02:03.4" -> ms
 
 /* ===================== dane ===================== */
 const IDB_NAME="bld-timer", IDB_STORE="kv", SET_KEY="bld-timer-settings";
-const DEF_SET = {swap:{UFR:"UR", UFL:"UL", UBR:"", UBL:""}, hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, showImported:false, dnfCustom:[], postDlg:true, showNet:true, showHist:true, mbldPrep:true, mbldNet:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
+const DEF_SET = {swap:{UFR:"UR", UFL:"UL", UBR:"", UBL:""}, hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, askMemoM:true, showImported:false, dnfCustom:[], postDlg:true, showNet:true, showHist:true, mbldPrep:true, mbldNet:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
 let SET = Object.assign({}, DEF_SET);
 let DB = {v:1, sessions:[], cur:null, folders:[], pins:[], layouts:[], palace:null};
 function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(IDB_NAME,1); r.onupgradeneeded=()=>r.result.createObjectStore(IDB_STORE); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
@@ -108,6 +108,15 @@ function featOf(scr){
   let f=fCache.get(scr);
   if(!f){ f=BLD.analyze(scr); fCache.set(scr,f); if(fCache.size>20000) fCache.delete(fCache.keys().next().value); }
   return f;
+}
+const isOne = sv => Array.isArray(sv.s) && (sv.n||sv.s.length)===1;   // próba typu Single w MBLD
+const scrOf = sv => isOne(sv) ? sv.s[0]||"" : sv.s;
+const mCache = new Map();
+/** cechy próby: 3BLD albo single z MBLD (krawędzie przed rogami, weak swap) */
+function featSv(sv){
+  if(!isOne(sv)) return featOf(sv.s);
+  const scr=scrOf(sv); if(!scr) return null;
+  let f=mCache.get(scr); if(!f){ f=BLD.analyzeMbld(scr); if(mCache.size>5000) mCache.clear(); mCache.set(scr,f); } return f;
 }
 function uf(f){ // kopia cech w schemacie użytkownika
   if(!f || !f.ok) return f;
@@ -284,10 +293,10 @@ function fitLine(el){ // scramble zawsze w jednej linii: zmniejszaj czcionkę, a
   while(el.scrollWidth>el.clientWidth+1 && fs>8){ fs-=0.5; el.style.fontSize=fs+"px"; }
 }
 window.addEventListener("resize", ()=>{ const el=$("scrText"); if(el.classList.contains("one")) fitLine(el); document.querySelectorAll("dialog[open] .one").forEach(fitLine); });
-function scrListHtml(list, fails, withMemo, how, names){
+function scrListHtml(list, fails, withMemo, how, names, feat){
   const fs = new Set(fails||[]);
   return `<ol class="scrlist">${list.map((s,i)=>{ let meta="";
-    if(withMemo){ const f=uf(featOf(s)); if(f&&f.ok) meta=`<div class="meta"><code class="nota">${esc(f.notation)}</code> ${f.algorithms} alg${f.parity?" · parity":""} · ${esc(f.edge_pairs.join(" "))} | ${esc(f.corner_pairs.join(" "))}</div>`; }
+    if(withMemo){ const f=uf((feat||featOf)(s)); if(f&&f.ok) meta=`<div class="meta"><code class="nota">${esc(f.notation)}</code> ${f.algorithms} alg${f.parity?" · parity":""} · ${esc(f.edge_pairs.join(" "))} | ${esc(f.corner_pairs.join(" "))}</div>`; }
     return `<li class="${fs.has(i)?"fail":""}">${names?`<b class="cname">${esc(names[i])}</b> `:""}${esc(s)}${fs.has(i)?` <span class="pill bad">nieułożona</span>`:""}${how&&how[i]?" "+howHtml(how[i]):""}${meta}</li>`; }).join("")}</ol>`;
 }
 function printMbld(){ const plan=planOf(cur()), nm=cubeNames(plan);
@@ -642,21 +651,18 @@ function bindPrep(){
   $("palDel").onclick=()=>{ if(!confirm("Usunąć wczytane pałace i pary z tej przeglądarki? Układy i próby zostaną, a po ponownym wczytaniu pliku lokacje wrócą.")) return; DB.palace=null; saveDB(); renderPalaceInfo(); if(isM(cur())) syncSet(); };
 }
 /* ---- wynik single: jedna kostka ułożona albo nie ---- */
-function setSingle(sv, ok){ sv.n=1; sv.ok=ok?1:0; sv.p=ok?0:-1; sv.fail=ok?[]:[0]; }
+function setSingle(sv, ok){ if(ok){ delete sv.dr; delete sv.drt; delete sv.drl; } sv.n=1; sv.ok=ok?1:0; sv.p=ok?0:-1; sv.fail=ok?[]:[0]; }
 function afterAttempt(sess, sv){
   sess.solves.push(sv); TM.lastSolveId=sv.id; anaMark(); setTimerState("idle"); newMbldSet(); renderSide(); renderLast(); renderTimerIdle(); timerEl().textContent=fmt(sv.t); saveDB();
 }
-function openSingleResult(r){
-  const sess=cur(), ms=TS.mset, d=$("dlgMbld"), plan=MB.copy(planOf(sess));
-  d.innerHTML=`<div class="dlghead"><div><div class="small muted">Single · ${esc(cubeNames(plan)[0])}</div><div class="bigres">${fmt(r.t)}</div>${r.m!=null?`<div class="small muted">memo ${fmt(r.m)} · wykonanie ${fmt(r.t-r.m)}</div>`:""}</div></div>
-    <div class="row" style="margin-top:10px"><input type="text" id="mCmt" placeholder="komentarz (opcjonalnie)" style="flex:1"></div>
-    <div class="dlgfoot"><button data-discard class="danger">Odrzuć próbę</button><span class="spacer"></span><button data-dnf>DNF (Ctrl+3)</button><button data-save class="primary">Ułożona (Enter)</button></div>`;
-  const save=ok=>{ const sv={id:uid(), t:r.t, m:r.m, d:Date.now(), s:ms ? ms.list.filter(Boolean) : [], c:d.querySelector("#mCmt").value||"", pl:plan}; setSingle(sv,ok); closeDlg(d); afterAttempt(sess,sv); };
-  d.querySelector("[data-save]").onclick=()=>save(true); d.querySelector("[data-dnf]").onclick=()=>save(false);
-  d.querySelector("[data-discard]").onclick=()=>{ if(confirm("Odrzucić tę próbę (nie zostanie zapisana)?")){ closeDlg(d); setTimerState("idle"); renderTimerIdle(); } };
-  d.onkeydown=e=>{ if(e.key==="Enter" && e.target.tagName!=="BUTTON"){ e.preventDefault(); save(true); } else if(e.ctrlKey && e.key==="3"){ e.preventDefault(); save(false); } };
-  d.oncancel=e=>e.preventDefault();
-  openDlg(d); setTimeout(()=>d.querySelector("[data-save]").focus(), 30);
+function saveSingle(r){ // jak w 3BLD: próba zapisuje się od razu, a okno po próbie pozwala ją poprawić
+  const sess=cur(), ms=TS.mset, sv={id:uid(), t:r.t, m:r.m, d:Date.now(), s:ms ? ms.list.filter(Boolean) : [], c:"", pl:MB.copy(planOf(sess))};
+  setSingle(sv, true); if(ms && ms.how[0]) sv.g=ms.how[0];
+  afterAttempt(sess, sv); if(SET.postDlg) setTimeout(()=>postSolve(sess, sv), 0);
+}
+function placeHtml(sv){ // miejsce w pałacu i jego 3 lokacje
+  const p=sv.pl && MB.normPlan(sv.pl, DB.palace), c=p && MB.cubes(p)[0]; if(!c || c.pal===MB.NONE) return "";
+  return `<div class="prtip" style="min-height:0"><b>${esc(MB.cubeName(c,true))}</b> ${roomsHtml(c.pal,c.pack,c.c)}</div>`;
 }
 /* ---- nowa sesja MBLD: typ i nazwa ---- */
 function kindFolder(kind){ // folder typu sesji; poznajemy go po znaczniku, więc można mu zmienić nazwę
@@ -731,7 +737,7 @@ function stopRun(ms){
   $("timerSub").textContent = memo!=null ? `memo ${fmt(memo)} · wykonanie ${fmt(total-memo)}` : "";
   $("timerHint").textContent = "";
   const sess=cur();
-  if(isSingle(sess)) openSingleResult({t:total, m:memo});
+  if(isSingle(sess)) saveSingle({t:total, m:memo});
   else if(isM(sess)) openMbldResult({t:total, m:memo});
   else { const sv={id:uid(), t:total, m:memo, p:0, d:Date.now(), s: TS.scr ? TS.scr.s : "", c:""}; if(TS.scr && TS.scr.how) sv.g=TS.scr.how; addSolve3(sv); if(SET.postDlg) setTimeout(()=>postSolve(sess, sv), 0); }
 }
@@ -747,7 +753,7 @@ function addSolve3(sv){
   const sess=cur(); sess.solves.push(sv); TM.lastSolveId=sv.id; saveDB(); anaMark();
   nextScramble(); renderSide(); renderLast();
 }
-function setPen(sv, p){ sv.p=p; saveDB(); anaMark(); renderSide(); renderLast(); if(TM.st==="idle"||TM.st==="stopped") timerEl().textContent = fmt(val3(sv)===Infinity?sv.t:val3(sv)); }
+function setPen(sv, p){ if(isOne(sv)) setSingle(sv, p!==-1); else sv.p=p; saveDB(); anaMark(); renderSide(); renderLast(); if(TM.st==="idle"||TM.st==="stopped") timerEl().textContent = fmt(val3(sv)===Infinity?sv.t:val3(sv)); }
 function delSolve(sess, sv, ask){
   if(ask && !confirm("Usunąć to ułożenie?")) return false;
   const i=sess.solves.indexOf(sv); if(i<0) return false; sess.solves.splice(i,1); saveDB(); anaMark(); renderSide(); renderLast(); return true;
@@ -780,14 +786,40 @@ function dnfReasonBind(box, sv, onChange){
 }
 function memoCompare(sv){
   if(!sv.um || (sv.um.e==null && sv.um.c==null)) return null;
-  const g=uf(featOf(sv.s)); if(!g || !g.ok) return null;
+  const g=uf(featSv(sv)); if(!g || !g.ok) return null;
   const e=sv.um.e==null?null:parsePairs(sv.um.e), c=sv.um.c==null?null:parsePairs(sv.um.c, true);
   const lt = c && c.length && isLtct(c[c.length-1]) ? c[c.length-1] : null;
   const cCmp = c ? c.map(p=>p.replace(/[a-z]/g,"")).filter(Boolean) : null;
+  if(isOne(sv)) return {e, c, lt, g, ve:e && memoCheck(sv,"e",e), vc:cCmp && memoCheck(sv,"c",cCmp)};
   return {e, c, lt, pe:g.edge_pairs, pc:g.corner_pairs, de:e?firstDiff(e,g.edge_pairs):null, dc:cCmp?firstDiff(cCmp,g.corner_pairs):null, ce:g.edge_pairs_certain, cc:g.corner_pairs_certain, g};
+}
+/** sprawdza memo podane w schemacie użytkownika; at = numer pary z błędem */
+function memoCheck(sv, type, pairs){
+  const to=schemeMaps(state.scheme, INTERNAL_SCHEME)[type], from=schemeMaps(INTERNAL_SCHEME, state.scheme)[type];
+  // pojedyncza litera w środku memo przesunęłaby wszystkie pary, więc zgłaszamy ją od razu
+  const gap=pairs.findIndex((p,i)=>p.length<2 && i<pairs.length-1); if(gap>=0) return {ok:false, pair:gap, why:"gap", want:""};
+  const r=BLD.checkMemo(scrOf(sv), type, [...pairs.join("")].map(to)); if(r.ok) return r;
+  return {ok:false, pair:Math.floor(r.at/2), pos:r.at%2, why:r.why, want:r.want ? from(r.want) : ""};
+}
+const MEMO_WHY = {gap:()=>"brakuje drugiej litery", letter:r=>`nieznana litera${r.want?`, powinno być ${r.want}`:""}`, target:r=>`${r.pos?"druga":"pierwsza"} litera powinna być ${r.want}`,
+  extra:()=>"memo było już kompletne, to litery ponad stan", solved:()=>"to klocek, który jest już ułożony albo siedzi w buforze", short:r=>`memo jest niepełne${r.want?`, dalej powinno być ${r.want}`:", zostały nieułożone klocki"}`};
+/** notatka o końcówce krawędzi w weak swapie */
+function weakNote(g){
+  const u=uf({ok:true, edge_pairs:["GH"], corner_pairs:[]}).edge_pairs[0];
+  return `weak swap ${g.weak==="swap"?"z memoswapem (biało-zielony był pierwszy)":"czysty (biało-czerwony był pierwszy)"}${g.tail==="pair"?`, na końcu dopełnienie UR (${u[0]})`:g.tail==="flip"?`, ostatni target to RU (${u[1]}), więc flip UR`:g.tail==="skip"?`, ostatni target to UR (${u[0]}), więc nic nie robisz`:""}`;
+}
+function singleMemoHtml(m, title){
+  const row=(lbl,arr,v,ref,cert)=>{
+    if(arr==null) return `<div><span class="lbl">${lbl}</span><span class="muted small">pominięte</span></div>`;
+    const same=arr.join(" ")===ref.join(" "), chips=arr.map((p,i)=>pc(p, !v.ok && i===v.pair ? "diff" : "")).join(" ") || `<span class="muted">—</span>`;
+    const note = v.ok ? `<span class="pill good">poprawne</span>${same || firstDiff(arr,ref)<cert ? "" : ` <span class="muted small">inny wybór niż w Analizerze</span>`}` : `<span class="pill bad">błąd w parze ${v.pair+1}</span> <span class="small">${esc(MEMO_WHY[v.why](v))}</span>`;
+    return `<div><span class="lbl">${lbl}</span>${chips} ${note}</div>${v.ok && same ? "" : `<div><span class="lbl">Analizer</span>${ref.map(p=>pc(p)).join(" ")||`<span class="muted">—</span>`}</div>`}`; };
+  return `<div class="mdiff">${title===false?"":`<div class="small muted" style="margin-top:6px">Twoje memo (podane po próbie):</div>`}
+    ${row("Krawędzie",m.e,m.ve,m.g.edge_pairs,m.g.edge_pairs_certain)}${row("Rogi",m.c,m.vc,m.g.corner_pairs,m.g.corner_pairs_certain)}${m.lt?`<div><span class="lbl"></span><span class="pill">LTCT: ${esc(m.lt)}</span></div>`:""}</div>`;
 }
 function userMemoHtml(sv, title){
   const m=memoCompare(sv); if(!m) return "";
+  if(isOne(sv)) return singleMemoHtml(m, title);
   const chips=(arr,d)=>arr.length?arr.map((p,i)=>pc(p, d>=0&&i>=d?"diff":"")).join(" "):`<span class="muted">—</span>`;
   const note=(d,cert)=> d<0 ? `<span class="pill good">zgodne z analizerem</span>` : `<span class="pill bad">inaczej od pary ${d+1}</span>${d>=cert?` <span class="muted small">(po pierwszym włamaniu — inny wybór celu)</span>`:` <span class="muted small">(przed włamaniem — możliwa pomyłka w memo)</span>`}`;
   const row=(lbl,arr,d,cert)=> `<div><span class="lbl">${lbl}</span>${arr==null?`<span class="muted small">pominięte</span>`:chips(arr,d)+" "+note(d,cert)}</div>`;
@@ -847,31 +879,32 @@ function predictHtml(sv, r){
 const fmtNum=(v,d)=>(+v).toFixed(d);
 /* ---- okno po próbie ---- */
 function postSolve(sess, sv, after, forceMemo){
-  const d=$("dlgPost"), g=sv.s?uf(featOf(sv.s)):null, hasG=!!(g&&g.ok), withMemo=hasG && (SET.askMemo || forceMemo);
+  const one=isOne(sv), scr=scrOf(sv), d=$("dlgPost"), g=scr?uf(featSv(sv)):null, hasG=!!(g&&g.ok), withMemo=hasG && ((one ? SET.askMemoM : SET.askMemo) || forceMemo);
   const pre = sv.um || (hasG ? {e:g.edge_pairs.join(" "), c:g.corner_pairs.join(" ")} : {e:"",c:""});
   const skipE = sv.um ? sv.um.e==null : !!SET.umSkipE, skipC = sv.um ? sv.um.c==null : !!SET.umSkipC;
   const head=()=>{ const v=val3(sv); return `<div class="pbig ${v===Infinity?"dnf":""}">${v===Infinity?`DNF <span class="muted">(${fmt(sv.t)})</span>`:fmt(v)+(sv.p===2000?"+":"")}</div>
       <div class="psplit">${sv.m!=null?`memo <b>${fmt(sv.m)}</b> · wykonanie <b>${fmt(sv.t-sv.m)}</b>`:`<span class="muted">bez podziału memo / wykonanie</span>`}</div>`; };
   d.innerHTML = `<div class="dlghead"><div class="small muted">Próba ${sess.solves.indexOf(sv)+1} · ${esc(sess.name)}</div><button data-x title="Zamknij (Esc)">✕</button></div>
     <div class="phead"><div id="pTime"></div><span class="spacer"></span>
-      <div class="seg" id="pPen"><button data-p="0" title="Ctrl+1">OK</button><button data-p="2000" title="Ctrl+2">+2</button><button data-p="-1" title="Ctrl+3">DNF</button></div>
+      <div class="seg" id="pPen"><button data-p="0" title="Ctrl+1">OK</button>${one?"":`<button data-p="2000" title="Ctrl+2">+2</button>`}<button data-p="-1" title="Ctrl+3">DNF</button></div>
       <button data-del class="danger" title="Usuń tę próbę">Usuń próbę</button></div>
     <div id="pDnf"></div>
-    <div class="pscr one">${sv.s?esc(sv.s):`<span class="muted">brak scrambla</span>`}</div>
-    ${hasG?`<div class="small muted" style="margin-top:4px"><code class="nota">${esc(g.notation)}</code> ${g.algorithms} alg${g.parity?" · parity":""}${g.flip_edges.length?" · flipy "+esc(g.flip_edges.join(" ")):""}${g.twist_corners&&g.twist_corners.length?" · twisty "+esc(g.twist_corners.join(" ")):""}</div>`:""}
+    <div class="pscr one">${scr?esc(scr):`<span class="muted">brak scrambla</span>`}</div>
+    ${hasG?`<div class="small muted" style="margin-top:4px"><code class="nota">${esc(g.notation)}</code> ${g.algorithms} alg${g.parity?" · parity":""}${g.flip_edges.length?" · flipy "+esc(g.flip_edges.join(" ")):""}${g.twist_corners&&g.twist_corners.length?" · twisty "+esc(g.twist_corners.join(" ")):""}${one?` · ${weakNote(g)}`:""}</div>`:""}
+    ${one?placeHtml(sv):""}
     ${withMemo?`<div class="sechead" style="margin-top:12px">Twoje memo <span class="muted small" style="text-transform:none;letter-spacing:0">— wpisane jest memo z Analizera; popraw pary, które zapamiętałeś inaczej</span></div>
       <div class="prow"><span class="lbl">Krawędzie</span>${pairBoxHtml("pE", parsePairs(pre.e), skipE)}<label class="tog small"><input type="checkbox" id="pSkipE" ${skipE?"checked":""}><span>pomiń</span></label></div>
       <div class="prow"><span class="lbl" title="Mała litera w ostatnim kafelku = LTCT (np. Gb)">Rogi${g.ltct_code?`<br><span class="ltchint">LTCT? ${esc(g.ltct_code)}</span>`:""}</span>${pairBoxHtml("pC", parsePairs(pre.c, true), skipC, true)}<label class="tog small"><input type="checkbox" id="pSkipC" ${skipC?"checked":""}><span>pomiń</span></label></div>
       <div id="pPrev"></div>`:""}
-    <div id="pPred"><div class="sechead" style="margin-top:12px">Próba vs model (Analizer)</div><p class="muted small">liczenie…</p></div>
-    <div class="dlgfoot"><span class="small muted"><kbd>Enter</kbd> zapisz i dalej · <kbd>Esc</kbd> zamknij · <kbd>Ctrl</kbd>+<kbd>2</kbd>/<kbd>3</kbd> +2/DNF</span><span class="spacer"></span>
+    ${one?"":`<div id="pPred"><div class="sechead" style="margin-top:12px">Próba vs model (Analizer)</div><p class="muted small">liczenie…</p></div>`}
+    <div class="dlgfoot"><span class="small muted"><kbd>Enter</kbd> zapisz i dalej · <kbd>Esc</kbd> zamknij · <kbd>Ctrl</kbd>+${one?"<kbd>3</kbd> DNF":"<kbd>2</kbd>/<kbd>3</kbd> +2/DNF"}</span><span class="spacer"></span>
       ${withMemo?`<button data-same>Tak jak analizer</button>`:""}<button data-ok class="primary">OK (Enter)</button></div>`;
   const q=s=>d.querySelector(s);
   const drawHead=()=>{ q("#pTime").innerHTML=head(); d.querySelectorAll("#pPen button").forEach(b=>b.classList.toggle("on", +b.dataset.p===sv.p)); q("#pDnf").innerHTML = sv.p===-1 ? dnfReasonHtml(sv, true) : ""; };
   const curUm=()=>({e: q("#pSkipE").checked?null:pairBoxRead(q("#pE")).join(" "), c: q("#pSkipC").checked?null:pairBoxRead(q("#pC")).join(" ")});
   const prev=()=>{ if(!withMemo) return; q("#pE").classList.toggle("skip", q("#pSkipE").checked); q("#pC").classList.toggle("skip", q("#pSkipC").checked);
-    q("#pPrev").innerHTML=userMemoHtml({s:sv.s, um:curUm()}, false); };
-  let pred; const drawPred=()=>{ if(pred!==undefined && !closed) q("#pPred").innerHTML=predictHtml(sv, pred); };
+    q("#pPrev").innerHTML=userMemoHtml({s:sv.s, n:sv.n, um:curUm()}, false); };
+  let pred; const drawPred=()=>{ if(pred!==undefined && !closed && !one) q("#pPred").innerHTML=predictHtml(sv, pred); };
   const pen=p=>{ setPen(sv, p); drawHead(); drawPred(); };
   let closed=false;
   const finish=(mode)=>{ if(closed) return; closed=true;
@@ -892,12 +925,12 @@ function postSolve(sess, sv, after, forceMemo){
   d.onkeydown=e=>{
     if(e.key==="Enter"){ e.preventDefault(); finish("ok"); return; }
     if(e.altKey && sv.p===-1 && /^[1-9]$/.test(e.key)){ e.preventDefault(); const r=dnfReasons()[+e.key-1]; const b=r&&q(`#pDnf [data-dr="${r[0]}"]`); if(b) b.click(); return; }
-    if(e.ctrlKey && !e.altKey && ["1","2","3"].includes(e.key)){ e.preventDefault(); pen({"1":0,"2":2000,"3":-1}[e.key]); return; }
+    if(e.ctrlKey && !e.altKey && ["1","2","3"].includes(e.key)){ e.preventDefault(); if(!one || e.key!=="2") pen({"1":0,"2":2000,"3":-1}[e.key]); return; }
     if(e.code==="Space" && e.target.tagName!=="INPUT") e.preventDefault(); };
   d.oncancel=e=>{ e.preventDefault(); finish("x"); };
   openDlg(d); d.querySelectorAll(".one").forEach(fitLine);
   setTimeout(()=>{ if(withMemo){ const box=q(q("#pSkipE").checked?"#pC":"#pE"); const c=[...box.querySelectorAll(".pcell")]; const t=c[c.length-1]; if(!q("#pSkipE").checked||!q("#pSkipC").checked){ t.focus(); } else q("[data-ok]").focus(); } else q("[data-ok]").focus();
-    setTimeout(()=>{ if(closed) return; pred=predictOf(sv); drawPred(); }, 10); }, 30);
+    setTimeout(()=>{ if(closed || one) return; pred=predictOf(sv); drawPred(); }, 10); }, 30);
 }
 const askMemo = (sess, sv, after) => postSolve(sess, sv, after, true);
 function dnfStatsHtml(){
@@ -909,8 +942,18 @@ function dnfStatsHtml(){
   return `<h3 class="h3" style="margin-top:16px">Powody DNF</h3><table class="sttab" style="max-width:360px"><thead><tr><th>Powód</th><th>DNF</th><th>udział</th></tr></thead><tbody>
     ${rows.map(([l,n])=>`<tr><th>${l}</th><td class="num">${n}</td><td class="num">${Math.round(100*n/all.length)}%</td></tr>`).join("")}</tbody></table>`;
 }
+function deepSingleHtml(){
+  const rows=[]; for(const s of DB.sessions) if(isSingle(s)) for(const sv of s.solves){ const m=isOne(sv) && memoCompare(sv); if(m) rows.push({sv,m}); }
+  if(!rows.length) return `<p class="muted small">Brak jeszcze prób Single z podanym memo.</p>`;
+  const part=k=>rows.filter(r=>r.m[k]), pct=a=>a.length?Math.round(100*a.filter(Boolean).length/a.length)+"%":"–", acc=a=>pct(a.map(r=>r.sv.p!==-1));
+  const good=r=>(!r.m.ve||r.m.ve.ok)&&(!r.m.vc||r.m.vc.ok), ok=rows.filter(good), bad=rows.filter(r=>!good(r)), E=part("ve"), C=part("vc");
+  return `<table class="kvtab" style="max-width:640px"><tbody>
+    <tr><th>Krawędzie poprawne</th><td class="num">${pct(E.map(r=>r.m.ve.ok))} <span class="muted">(${E.length})</span></td><th>Rogi poprawne</th><td class="num">${pct(C.map(r=>r.m.vc.ok))} <span class="muted">(${C.length})</span></td></tr>
+    <tr><th>ACC przy poprawnym memo</th><td class="num">${acc(ok)} <span class="muted">(${ok.length})</span></td><th>ACC przy błędzie w memo</th><td class="num">${acc(bad)} <span class="muted">(${bad.length})</span></td></tr></tbody></table>`;
+}
 function renderDeepStats(){
   const rows=[]; for(const s of DB.sessions) if(!isM(s)) for(const sv of s.solves){ const m=memoCompare(sv); if(m) rows.push({s,sv,m}); }
+  $("deepStatsM").innerHTML=deepSingleHtml();
   const el=$("deepStats");
   if(!rows.length){ el.innerHTML=`<p class="muted small">Brak jeszcze prób z podanym memo.</p>`+dnfStatsHtml(); return; }
   const n=rows.length, rE=rows.filter(r=>r.m.e), rC=rows.filter(r=>r.m.c);
@@ -1367,7 +1410,8 @@ function openSolve(sess, sv){
           <label class="ctl">Czas <input type="text" id="sdT" value="${esc(fmt(sv.t))}" style="width:110px"></label>
           <label class="small muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="sdDnf" ${sv.p===-1 || (one && r.dnf)?"checked":""}> DNF</label>
         </div>
-        ${(sv.s||[]).length?`<p class="note">Kliknij scramble, żeby oznaczyć kostkę jako nieułożoną (do analizy MBLD).</p>${scrListHtml(sv.s, sv.fail, true, null, solveNames(sv))}`:`<p class="note">Brak zapisanych scrambli tego podejścia.</p>`}`;
+        ${one && sv.p===-1 ? dnfReasonHtml(sv) : ""}
+        ${(sv.s||[]).length?`<p class="note">Kliknij scramble, żeby oznaczyć kostkę jako nieułożoną (do analizy MBLD).</p>${scrListHtml(sv.s, sv.fail, true, null, solveNames(sv), one ? ()=>featSv(sv) : null)}${one ? placeHtml(sv)+userMemoHtml(sv)+`<div class="row" style="margin-top:6px"><button class="linkbtn" data-um>${sv.um?"Popraw moje memo":"Podaj moje memo"}</button></div>` : ""}`:`<p class="note">Brak zapisanych scrambli tego podejścia.</p>`}`;
     } else {
       const v=val3(sv);
       body = `<div class="bigres ${v===Infinity?"dnf":""}">${v===Infinity?`DNF <span class="muted" style="font-size:20px">(${fmt(sv.t)})</span>`:fmt(v)+(sv.p===2000?"+":"")}</div>
@@ -1385,7 +1429,7 @@ function openSolve(sess, sv){
       <div class="row" style="margin-top:10px"><input type="text" id="sdC" placeholder="komentarz" value="${esc(sv.c||"")}" style="flex:1"></div>
       <div class="dlgfoot"><button data-del class="danger">Usuń</button>${!M&&sv.s?`<button data-ana>Analizuj w analizatorze</button>`:""}<span class="spacer"></span><button data-save class="primary">Zapisz</button></div>`;
     d.querySelector("[data-x]").onclick=()=>closeDlg(d);
-    if(!M) dnfReasonBind(d, sv, ()=>renderList());
+    if(!M || one) dnfReasonBind(d, sv, ()=>renderList());
     d.querySelectorAll(".one").forEach(fitLine);
     d.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>{ sv.p=+b.dataset.p; saveDB(); anaMark(); renderSide(); renderLast(); draw(); });
     if(M) d.querySelectorAll(".scrlist li").forEach((li,i)=>{ li.style.cursor="pointer"; li.onclick=()=>{ const f=new Set(sv.fail||[]); f.has(i)?f.delete(i):f.add(i); sv.fail=[...f].sort((a,b)=>a-b); sv.ok=(sv.n||sv.s.length)-sv.fail.length; if(one) setSingle(sv, sv.ok===1); saveDB(); anaMark(); renderSide(); renderLast(); draw(); }; });
@@ -1480,7 +1524,7 @@ function bindInput(){
       e.preventDefault(); if(!e.repeat) press(); return;
     }
     if(e.ctrlKey && !e.altKey && !e.shiftKey && ["1","2","3"].includes(e.key)){
-      const sess=cur(), sv=sess.solves[sess.solves.length-1]; if(sv && !isM(sess)){ e.preventDefault(); setPen(sv, {"1":0,"2":2000,"3":-1}[e.key]); } return; }
+      const sess=cur(), sv=sess.solves[sess.solves.length-1]; if(sv && isTimed(sess)){ e.preventDefault(); if(!isM(sess) || e.key!=="2") setPen(sv, {"1":0,"2":2000,"3":-1}[e.key]); } return; }
     if(e.ctrlKey && (e.key==="z"||e.key==="Z") && !e.shiftKey){ const sess=cur(), sv=sess.solves[sess.solves.length-1]; if(sv){ e.preventDefault(); delSolve(sess, sv, true); } return; }
     if(e.code==="Space" || e.key===" "){ e.preventDefault(); if(!e.repeat) press(); }
   });
@@ -1945,7 +1989,7 @@ function renderDnfSet(){
     + `<span class="dnfchip base">Inne</span>`;
 }
 function renderSettings(){ renderDnfSet(); for(const b of ["UFR","UFL","UBR","UBL"]) $("sw"+b).value = SET.swap[b]||"";
-  $("setTheme").value=document.documentElement.dataset.theme||"dim"; $("setAskMemo").checked=!!SET.askMemo; $("setShowImp").checked=!!SET.showImported;
+  $("setTheme").value=document.documentElement.dataset.theme||"dim"; $("setAskMemo").checked=!!SET.askMemo; $("setAskMemoM").checked=!!SET.askMemoM; $("setShowImp").checked=!!SET.showImported;
   $("setUiFont").value=SET.uiFont; $("setTimerFont").value=SET.timerFont; $("setTimerSize").value=SET.timerSize; $("setScrFont").value=SET.scrFont; $("setScrSize").value=SET.scrSize;
   $("setHold").value=SET.hold; $("setUpdate").value=SET.update; $("setSplit").value=SET.split?"1":"0"; $("setHide").value=SET.hideUi?"1":"0"; $("setRot").value=SET.rot?"1":"0"; $("setReveal").value=SET.reveal?"1":"0"; $("setPostDlg").value=SET.postDlg?"1":"0"; $("setPrep").value=SET.mbldPrep?"1":"0"; renderPalaceInfo(); $("setShowNet").value=SET.showNet?"1":"0"; $("setShowHist").value=SET.showHist?"1":"0";
 }
@@ -1964,6 +2008,7 @@ function bindSettings(){
   on("setUiFont", v=>{ SET.uiFont=v; applyLook(); }); on("setTimerFont", v=>{ SET.timerFont=v; applyLook(); }); on("setTimerSize", v=>{ SET.timerSize=v; applyLook(); });
   on("setScrFont", v=>{ SET.scrFont=v; applyLook(); }); on("setScrSize", v=>{ SET.scrSize=v; applyLook(); });
   $("setAskMemo").addEventListener("change", ()=>{ SET.askMemo=$("setAskMemo").checked; saveSet(); });
+  $("setAskMemoM").addEventListener("change", ()=>{ SET.askMemoM=$("setAskMemoM").checked; saveSet(); });
   const addDnf=()=>{ const i=$("dnfNew"), l=i.value.trim().slice(0,30); if(!l) return;
     SET.dnfCustom=SET.dnfCustom||[];
     if(dnfReasons().some(r=>r[1].toLowerCase()===l.toLowerCase())){ toast("Taka kategoria już jest"); return; }
