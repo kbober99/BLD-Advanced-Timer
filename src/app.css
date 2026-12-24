@@ -386,10 +386,6 @@ dialog.dlgprep{width:min(1080px,calc(100vw - 24px))}
 .prl.on{border-color:var(--accent)} .prl.on button{background:var(--accent-soft)}
 .prhead{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:12px 0 5px}
 .prhead h4{margin:0;font-size:14px}
-.prcols{columns:2 400px;column-gap:18px}
-.prscr{max-height:176px;overflow-y:auto;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
-.prs{display:flex;gap:10px;break-inside:avoid;padding:3px 0;font:12.5px/1.45 var(--mono);user-select:text}
-.prs b{flex:none;min-width:2.6em;color:hsl(var(--h) 45% var(--pl,42%))}
 .prcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px}
 .prcard{border:1px solid var(--line);border-radius:9px;padding:7px 9px 9px;background:var(--bg)}
 .prctop{display:flex;align-items:baseline;gap:8px;margin-bottom:6px}
@@ -419,3 +415,13 @@ dialog.dlgprep{width:min(1080px,calc(100vw - 24px))}
 .prrange input{width:56px;text-align:center}
 :root[data-theme="dim"],:root[data-theme="dark"],:root[data-theme="nord"],:root[data-theme="violet"],:root[data-theme="forest"],:root[data-theme="contrast"]{--pl:72%}
 @media (max-width:700px){ .prtip{grid-template-columns:1fr} .prtip>span:nth-child(2):last-child{grid-column:auto} }
+/* MBLD: panel „Pokaż scramble” */
+dialog.dlgscr{width:min(1080px,calc(100vw - 24px))}
+dialog.dlgscr[open]{display:flex;flex-direction:column}
+.spntools{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:12px 0 4px}
+.spnlist{flex:1;min-height:0;overflow-y:auto;margin-top:8px;border-top:1px solid var(--line)}
+.spnrow{display:flex;align-items:center;gap:14px;padding:8px 4px;border-bottom:1px solid var(--line)}
+.spnrow b{flex:none;min-width:3.2em;font:700 16px var(--mono);color:hsl(var(--h) 45% var(--pl,42%))}
+.spnscr{flex:1;min-width:0;font:600 16px/1.5 var(--scr-font,var(--mono));word-spacing:3px;user-select:text}
+.spnnet{flex:none;width:104px;min-height:78px}
+@media (max-width:600px){ .spnrow{flex-wrap:wrap;gap:4px 10px} .spnrow b{min-width:2.6em} .spnscr{font-size:14px} .spnnet{margin-left:auto} }

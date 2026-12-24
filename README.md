@@ -11,7 +11,8 @@ Całość działa offline jako jeden plik `index.html`. Dane zapisują się tylk
 - Scramble random-state (cubejs, Kociemba) w orientacji WCA. Pod ręką masz siatkę scrambla i rozkład sukcesów.
 - MBLD: wynik (np. 8/10) podajesz po zatrzymaniu czasu, punkty liczone są według zasad WCA.
 - Typy sesji MBLD: Single, Paczka i Duża próba, każdy z własnym folderem.
-- Ekran przed próbą MBLD: liczba kostek, scramble podpisane miejscem w pałacu, wybór paczek lub ich części, przeciągana kolejność memo (z powtórkami) i układania, układy pod własną nazwą.
+- Ekran przed próbą MBLD: liczba kostek, wybór paczek lub ich części, przeciągana kolejność memo (z powtórkami) i układania, układy pod własną nazwą.
+- Panel „Pokaż scramble”: każdy scramble w osobnej linii, podpisany miejscem w pałacu, z siatką i opcjonalnie z filtrem ze Scramblera.
 - Pałace pamięci i pary liter wczytywane z pliku .xlsx. Dane zostają w przeglądarce i w pełnej kopii .json.
 - Scrambler z filtrami (liczba algów w wariancie podstawowym lub z floatami i LTCT, targety, flipy, twisty, cycle breaki, parity, float bufora rogów, pary memo, LTCT) i presetami.
 - Rzadkie filtry: gdy losowanie do skutku nie trafia, stan jest budowany od razu pod filtr z tym samym rozkładem. Każdy scramble pod filtr ma oznaczenie „wyszukany” albo „założony”.

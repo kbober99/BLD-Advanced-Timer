@@ -74,8 +74,8 @@
       <div id="scrText" class="scrtext muted">Ładowanie generatora…</div>
       <div id="mbldBar" class="mbldbar hidden">
         <button id="mbldPrep" class="primary">Przygotuj próbę</button>
+        <button id="mbldShow">Pokaż scramble</button>
         <label id="mbldNBox" class="small muted">Liczba kostek <input type="number" id="mbldN" min="1" max="100" value="10"></label>
-        <button id="mbldPrint">Drukuj</button>
         <button id="mbldNew">Nowy zestaw</button>
         <span id="mbldLimit" class="small muted"></span>
       </div>
@@ -274,6 +274,7 @@
 <dialog id="dlgMbld" class="dlg"></dialog>
 <dialog id="dlgEdit" class="dlg"></dialog>
 <dialog id="dlgPrep" class="dlg dlgprep"></dialog>
+<dialog id="dlgScr" class="dlg dlgscr"></dialog>
 <dialog id="dlgPost" class="dlg dlgpost"></dialog>
 <input type="file" id="impFile" multiple accept=".txt,.json,.csv,.xlsx" class="hidden">
 <input type="file" id="palFile" accept=".xlsx" class="hidden">

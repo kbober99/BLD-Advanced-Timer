@@ -619,10 +619,6 @@ dialog.dlgprep{width:min(1080px,calc(100vw - 24px))}
 .prl.on{border-color:var(--accent)} .prl.on button{background:var(--accent-soft)}
 .prhead{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:12px 0 5px}
 .prhead h4{margin:0;font-size:14px}
-.prcols{columns:2 400px;column-gap:18px}
-.prscr{max-height:176px;overflow-y:auto;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
-.prs{display:flex;gap:10px;break-inside:avoid;padding:3px 0;font:12.5px/1.45 var(--mono);user-select:text}
-.prs b{flex:none;min-width:2.6em;color:hsl(var(--h) 45% var(--pl,42%))}
 .prcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px}
 .prcard{border:1px solid var(--line);border-radius:9px;padding:7px 9px 9px;background:var(--bg)}
 .prctop{display:flex;align-items:baseline;gap:8px;margin-bottom:6px}
@@ -652,6 +648,16 @@ dialog.dlgprep{width:min(1080px,calc(100vw - 24px))}
 .prrange input{width:56px;text-align:center}
 :root[data-theme="dim"],:root[data-theme="dark"],:root[data-theme="nord"],:root[data-theme="violet"],:root[data-theme="forest"],:root[data-theme="contrast"]{--pl:72%}
 @media (max-width:700px){ .prtip{grid-template-columns:1fr} .prtip>span:nth-child(2):last-child{grid-column:auto} }
+/* MBLD: panel „Pokaż scramble” */
+dialog.dlgscr{width:min(1080px,calc(100vw - 24px))}
+dialog.dlgscr[open]{display:flex;flex-direction:column}
+.spntools{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:12px 0 4px}
+.spnlist{flex:1;min-height:0;overflow-y:auto;margin-top:8px;border-top:1px solid var(--line)}
+.spnrow{display:flex;align-items:center;gap:14px;padding:8px 4px;border-bottom:1px solid var(--line)}
+.spnrow b{flex:none;min-width:3.2em;font:700 16px var(--mono);color:hsl(var(--h) 45% var(--pl,42%))}
+.spnscr{flex:1;min-width:0;font:600 16px/1.5 var(--scr-font,var(--mono));word-spacing:3px;user-select:text}
+.spnnet{flex:none;width:104px;min-height:78px}
+@media (max-width:600px){ .spnrow{flex-wrap:wrap;gap:4px 10px} .spnrow b{min-width:2.6em} .spnscr{font-size:14px} .spnnet{margin-left:auto} }
 
 </style>
 </head>
@@ -718,8 +724,8 @@ dialog.dlgprep{width:min(1080px,calc(100vw - 24px))}
       <div id="scrText" class="scrtext muted">Ładowanie generatora…</div>
       <div id="mbldBar" class="mbldbar hidden">
         <button id="mbldPrep" class="primary">Przygotuj próbę</button>
+        <button id="mbldShow">Pokaż scramble</button>
         <label id="mbldNBox" class="small muted">Liczba kostek <input type="number" id="mbldN" min="1" max="100" value="10"></label>
-        <button id="mbldPrint">Drukuj</button>
         <button id="mbldNew">Nowy zestaw</button>
         <span id="mbldLimit" class="small muted"></span>
       </div>
@@ -1227,6 +1233,7 @@ dialog.dlgprep{width:min(1080px,calc(100vw - 24px))}
 <dialog id="dlgMbld" class="dlg"></dialog>
 <dialog id="dlgEdit" class="dlg"></dialog>
 <dialog id="dlgPrep" class="dlg dlgprep"></dialog>
+<dialog id="dlgScr" class="dlg dlgscr"></dialog>
 <dialog id="dlgPost" class="dlg dlgpost"></dialog>
 <input type="file" id="impFile" multiple accept=".txt,.json,.csv,.xlsx" class="hidden">
 <input type="file" id="palFile" accept=".xlsx" class="hidden">
@@ -6298,7 +6305,7 @@ function parseTime(v){ // "24.37", "1:02.5", "1:02:03.4" -> ms
 
 /* ===================== dane ===================== */
 const IDB_NAME="bld-timer", IDB_STORE="kv", SET_KEY="bld-timer-settings";
-const DEF_SET = {swap:{UFR:"UR", UFL:"UL", UBR:"", UBL:""}, hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, showImported:false, dnfCustom:[], postDlg:true, showNet:true, showHist:true, mbldPrep:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
+const DEF_SET = {swap:{UFR:"UR", UFL:"UL", UBR:"", UBL:""}, hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, showImported:false, dnfCustom:[], postDlg:true, showNet:true, showHist:true, mbldPrep:true, mbldNet:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
 let SET = Object.assign({}, DEF_SET);
 let DB = {v:1, sessions:[], cur:null, folders:[], pins:[], layouts:[], palace:null};
 function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(IDB_NAME,1); r.onupgradeneeded=()=>r.result.createObjectStore(IDB_STORE); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
@@ -6503,7 +6510,7 @@ function renderScramble(msg){
   if(!isM(sess) && TS.scr && !msg) b += " "+howHtml(TS.scr.how);
   badge.innerHTML=b;
   const ts=$("trainStop"); if(ts) ts.onclick=()=>{ TS.train=null; TS.scr=null; nextScramble(); };
-  const fo=$("filterOff"); if(fo) fo.onclick=()=>{ SET.filterOn=false; saveSet(); TS.scr=null; refill(); nextScramble(); renderScrUseNote(); };
+  const fo=$("filterOff"); if(fo) fo.onclick=()=>{ setTimerFilter(false); };
   if(isM(sess)){
     renderMbldBar(sess, el);
     return;
@@ -6605,10 +6612,10 @@ function syncSet(){
     TS.mfail="";
     const job=TS.mjob=genJob({count:need, need, sess:sess.id, spec: filterActive()?SET.filterSpec:null, rot:SET.rot,
       onItems: got => { if(TS.mjob!==job) return; job.need-=got.length; for(const it of got) o.set.push({k:null, s:it.scramble, how:it.how}); syncSet(); },
-      onDone: () => { if(TS.mjob!==job) return; TS.mjob=null; if(job.need>0) TS.mfail = job.impossible ? "Filtr scrambli jest sprzeczny: taki scramble nie istnieje." : "Nie znaleziono dość scrambli spełniających filtr. Zmień go w zakładce Scrambler."; renderScramble(); prepScrambles(); },
-      onError: e => { if(TS.mjob!==job) return; TS.mjob=null; TS.mfail="Błąd generatora: "+e; renderScramble(); prepScrambles(); }});
+      onDone: () => { if(TS.mjob!==job) return; TS.mjob=null; if(job.need>0) TS.mfail = job.impossible ? "Filtr scrambli jest sprzeczny: taki scramble nie istnieje." : "Nie znaleziono dość scrambli spełniających filtr. Zmień go w zakładce Scrambler."; renderScramble(); renderScrPanel(); },
+      onError: e => { if(TS.mjob!==job) return; TS.mjob=null; TS.mfail="Błąd generatora: "+e; renderScramble(); renderScrPanel(); }});
   }
-  saveDB(); renderScramble(); prepScrambles();
+  saveDB(); renderScramble(); renderScrPanel();
 }
 function newMbldSet(){ // zupełnie nowe scramble dla tego samego planu
   const sess=cur(); if(!isM(sess)) return;
@@ -6627,7 +6634,7 @@ function roomsHtml(pal, pack, c){
 function renderMbldBar(sess, el){ // środek paska scrambla w sesji MBLD
   const ms=TS.mset; if(!ms || ms.sess!==sess.id){ syncSet(); return; }
   const plan=planOf(sess), one=isSingle(sess);
-  $("mbldNBox").classList.toggle("hidden", one); $("mbldPrint").classList.toggle("hidden", one);
+  $("mbldNBox").classList.toggle("hidden", one); $("mbldShow").classList.toggle("hidden", one);
   $("mbldN").value=ms.n; $("mbldNew").textContent = one ? "Nowy scramble" : "Nowy zestaw"; $("mbldPrep").textContent = one ? "Wybierz kostkę" : "Przygotuj próbę";
   $("mbldLimit").textContent = one ? "" : `limit czasu: ${wcaLimit(ms.n)} min`;
   if(ms.ready<ms.n){ el.className="scrtext muted"; el.textContent = TS.mfail || (G.ready ? `Generowanie scrambli: ${ms.ready}/${ms.n}…` : "Ładowanie generatora (pierwsze uruchomienie kilka sekund)…"); renderNet(null); return; }
@@ -6671,8 +6678,6 @@ function openPrep(){
   if(!TS.mset || TS.mset.sess!==sess.id) syncSet();
   d.innerHTML=`<div class="dlghead"><div><div class="small muted">MBLD${kindOf(sess)?` · ${KINDS[kindOf(sess)].name}`:""} · ${esc(sess.name)}</div><h3>${one?"Wybierz kostkę":"Przygotuj próbę"}</h3></div><button data-x title="Zamknij">✕</button></div>
     ${one?"":`<div class="prbar"><span class="prcount"><button data-n="-1" aria-label="Mniej kostek">−</button><input type="number" id="prN" min="1" max="${MB.MAX_CUBES}" aria-label="Liczba kostek"><button data-n="1" aria-label="Więcej kostek">+</button></span><span id="prInfo" class="small muted"></span><div class="prlay" id="prLay"></div></div>`}
-    <div class="prhead"><h4>Scramble</h4><span id="prScrN" class="small muted"></span><span class="spacer"></span><button class="linkbtn" data-copy>kopiuj</button><button class="linkbtn" data-txt>pobierz .txt</button><button class="linkbtn" data-print>drukuj</button><button class="linkbtn" data-new>${one?"nowy scramble":"nowy zestaw"}</button></div>
-    <div id="prScr" class="prscr"></div>
     <div class="prhead"><h4>${one?"Miejsce w pałacu":"Paczki"}</h4><span id="prTabs" class="seg"></span><span class="spacer"></span><button class="linkbtn" data-pal></button></div>
     <div id="prCards" class="prcards"></div>
     <div id="prTip" class="prtip"></div>
@@ -6695,15 +6700,49 @@ function renderPrep(){
   }
   $("dlgPrep").querySelector("[data-pal]").textContent = DB.palace ? "wczytaj plik ponownie" : "wczytaj plik z pałacem (.xlsx)";
   $("prTabs").innerHTML=all.map(p=>`<button data-tab="${esc(p.id)}" class="${p.id===PR.pal?"on":""}">${esc(p.name)}</button>`).join("");
-  prepCards(plan); prepTip(); prepScrambles();
+  prepCards(plan); prepTip();
   const d=$("dlgPrep"); if(d.open && (!document.activeElement || document.activeElement===document.body)) d.querySelector("[data-ok]").focus({preventScroll:true}); // Enter działa po każdej zmianie
 }
 const packHue = (pal, pack) => { const p=MB.palaceOf(DB.palace,pal), i=p ? p.packs.findIndex(k=>k.id===pack) : -1; return i<0 ? 0 : (210+i*67+MB.palaces(DB.palace).indexOf(p)*33)%360; };
-function prepScrambles(){
-  const box=$("prScr"), ms=TS.mset; if(!box || !ms || ms.sess!==cur().id) return;
-  const plan=planOf(cur()), names=cubeNames(plan), top=box.scrollTop; if(names.length!==ms.n) return;
-  $("prScrN").textContent = TS.mfail || (ms.ready<ms.n ? `generowanie ${ms.ready}/${ms.n}…` : "");
-  box.innerHTML=`<div class="prcols">${ms.list.map((s,i)=>`<div class="prs" style="--h:${packHue(ms.cubes[i].pal,ms.cubes[i].pack)}"><b>${esc(names[i])}</b><span>${s?esc(s):"…"}</span></div>`).join("")}</div>`; box.scrollTop=top;
+/* ---- panel „Pokaż scramble” ---- */
+const netCache = new Map();
+function netOf(scr){ let v=netCache.get(scr); if(v==null){ if(netCache.size>300) netCache.clear(); netCache.set(scr, v=netSvg(scr,8)); } return v; }
+const dropSetOk = () => isSingle(cur()) || confirm("Scramble tej próby zostaną wygenerowane od nowa, a obecne przepadną. Kontynuować?");
+function openScrPanel(){
+  const d=$("dlgScr"); if(!isM(cur()) || TM.st==="running") return;
+  d.innerHTML=`<div class="dlghead"><div><div class="small muted">MBLD${kindOf(cur())?` · ${KINDS[kindOf(cur())].name}`:""} · ${esc(cur().name)}</div><h3>Scramble do próby <span id="spnN" class="small muted"></span></h3></div><button data-x title="Zamknij">✕</button></div>
+    <div class="spntools"><label class="tog"><input type="checkbox" id="spnNet" ${SET.mbldNet?"checked":""}><span>Pokaż siatkę</span></label><label class="tog"><input type="checkbox" id="spnFlt"><span>Filtr ze Scramblera</span></label><span class="spacer"></span><button class="linkbtn" data-copy>kopiuj</button><button class="linkbtn" data-txt>pobierz .txt</button><button class="linkbtn" data-print>drukuj</button><button class="linkbtn" data-new>nowy zestaw</button></div>
+    <div id="spnFltTxt" class="small muted"></div>
+    <div id="spnList" class="spnlist"></div>
+    <div class="dlgfoot"><button data-ok class="primary">Gotowe (Enter)</button></div>`;
+  renderScrPanel(); openDlg(d); d.querySelector("[data-ok]").focus(); $("spnList").scrollTop=0;
+}
+function renderScrPanel(){
+  const box=$("spnList"), ms=TS.mset; if(!box || !ms || ms.sess!==cur().id) return;
+  const plan=planOf(cur()), names=cubeNames(plan), top=box.scrollTop, on=filterActive(); if(names.length!==ms.n) return;
+  $("spnN").textContent = TS.mfail || (ms.ready<ms.n ? `generowanie ${ms.ready}/${ms.n}…` : plCubes(ms.n));
+  $("spnFlt").checked=on; $("spnFltTxt").innerHTML=`${on ? esc(filterText()) : "Zaznacz filtr, żeby scramble spełniały warunki ustawione w Scramblerze."} <button class="linkbtn" data-toscr>${on?"zmień w Scramblerze":"otwórz Scrambler"}</button>`;
+  box.innerHTML=ms.list.map((s,i)=>`<div class="spnrow" style="--h:${packHue(ms.cubes[i].pal,ms.cubes[i].pack)}"><b>${esc(names[i])}</b><span class="spnscr">${s?esc(s):`<span class="muted">…</span>`} ${s?howHtml(ms.how[i]):""}</span>${SET.mbldNet?`<span class="spnnet">${s?netOf(s):""}</span>`:""}</div>`).join("");
+  box.scrollTop=top;
+}
+function bindScrPanel(){
+  const d=$("dlgScr"), list=()=>{ const nm=cubeNames(planOf(cur())); return TS.mset.list.map((s,i)=>`${nm[i]}. ${s}`); };
+  const ready=()=>{ if(TS.mset && TS.mset.ready===TS.mset.n) return true; toast("Scramble jeszcze się generują"); return false; };
+  d.addEventListener("click", async e=>{
+    const q=s=>e.target.closest(s);
+    if(q("[data-x],[data-ok]")) closeDlg(d);
+    else if(q("[data-toscr]")){ closeDlg(d); showView("scr"); }
+    else if(q("[data-new]")){ if(dropSetOk()) newMbldSet(); }
+    else if(q("[data-copy]")){ if(ready()){ await copyText(list().join("\n")); toast("Skopiowano"); } }
+    else if(q("[data-txt]")){ if(ready()) download(`mbld_${TS.mset.n}_${stamp()}.txt`, list().join("\n")+"\n"); }
+    else if(q("[data-print]")){ if(ready()) printMbld(); }
+  });
+  d.addEventListener("change", e=>{
+    if(e.target.id==="spnNet"){ SET.mbldNet=e.target.checked; saveSet(); renderScrPanel(); }
+    if(e.target.id==="spnFlt"){ setTimerFilter(e.target.checked); renderScrPanel(); }
+  });
+  d.addEventListener("keydown", e=>{ if(e.key==="Enter" && e.target.tagName!=="BUTTON"){ e.preventDefault(); closeDlg(d); } });
+  d.addEventListener("close", ()=>{ d.innerHTML=""; if(document.activeElement) document.activeElement.blur(); });
 }
 function prepCards(plan){
   const p=MB.palaceOf(DB.palace, PR.pal), one=isSingle(cur()), at=new Map(); for(const c of MB.cubes(plan)) at.set(c.k,c.b);
@@ -6828,8 +6867,7 @@ function prepDrag(e, src){
 }
 function moveChip(a, from, to){ const [x]=a.splice(from,1); a.splice(to>from ? to-1 : to, 0, x); }
 function bindPrep(){
-  const d=$("dlgPrep"), list=()=>{ const ms=TS.mset, nm=cubeNames(planOf(cur())); return ms.list.map((s,i)=>`${nm[i]}. ${s}`); };
-  const ready=()=>{ if(TS.mset && TS.mset.ready===TS.mset.n) return true; toast("Scramble jeszcze się generują"); return false; };
+  const d=$("dlgPrep");
   d.addEventListener("pointerdown", e=>{
     if(!e.target.closest("#prPop,[data-laymore],[data-drag]")) prepPopClose();
     if(e.button) return;
@@ -6846,10 +6884,6 @@ function bindPrep(){
     if(x=q("[data-n]")){ MB.setCount(plan,DB.palace,MB.count(plan)+(+x.dataset.n),PR.pal); return prepChanged(); }
     if(x=q("[data-tab]")){ PR.pal=x.dataset.tab; PR.tip=null; return renderPrep(); }
     if(q("[data-pal]")) return pickPalaceFile();
-    if(q("[data-new]")){ if(isSingle(cur()) || confirm("Wygenerować nowy zestaw scrambli? Obecne przepadną.")) newMbldSet(); return; }
-    if(q("[data-copy]")){ if(ready()){ await copyText(list().join("\n")); toast("Skopiowano"); } return; }
-    if(q("[data-txt]")){ if(ready()) download(`mbld_${TS.mset.n}_${stamp()}.txt`, list().join("\n")+"\n"); return; }
-    if(q("[data-print]")){ if(ready()) printMbld(); return; }
     if(x=q("[data-whole]")){ const pack=x.closest("[data-card]").dataset.card;
       if(MB.freeRanges(plan,DB.palace,PR.pal,pack).length) return addWhole(pack);
       const mine=plan.blocks.filter(b=>b.pal===PR.pal && b.pack===pack); if(mine.length===plan.blocks.length) return toast("Próba musi mieć przynajmniej jedną paczkę");
@@ -8125,6 +8159,30 @@ function runScrList(){
       $("sCount").textContent += ` · ${((Date.now()-t0)/1000).toFixed(1)} s` + (job.impossible?" · filtr jest sprzeczny: taki scramble nie istnieje":SF.results.length<n?" · limit prób — złagodź filtry":""); $("sBar").classList.add("hidden"); }});
   if(!G.ready) $("sCount").textContent="Ładowanie generatora…";
 }
+/** Włącza w timerze filtry ustawione teraz w Scramblerze albo je wyłącza; false = nic się nie zmieniło. */
+function setTimerFilter(on){
+  if(on){
+    const spec=filtersToSpec(), bad=getConflict();
+    if(bad || !BLD.specActive(spec)){ toast(bad || "Najpierw ustaw jakiś filtr w zakładce Scrambler."); return false; }
+    if(isM(cur()) && !dropSetOk()) return false;
+    SET.filterSpec=spec; SET.filterUi=collectPreset("timer");
+  } else if(isM(cur()) && !dropSetOk()) return false;
+  SET.filterOn=on; saveSet(); TS.scr=null; TS.pool=[]; refill();
+  if(isM(cur())) newMbldSet(); else nextScramble();
+  renderScrUseNote(); return true;
+}
+/** krótki opis filtra aktywnego w timerze */
+function filterText(){
+  const u=SET.filterUi; if(!filterActive() || !u) return "";
+  const out=[], yes=v=>v===true?"tak":v===false?"nie":v;
+  for(const f of FILTERS){ const x=(u.filters||{})[f.id]; if(!x || x.mode==="any") continue;
+    const side=FILTERS_EDGE.includes(f) ? " kr." : FILTERS_CORNER.includes(f) ? " rogów" : "", has=v=>v!=null && v!=="";
+    const val=x.mode==="exact" ? (has(x.exact)?x.exact:"") : has(x.min)&&has(x.max) ? `${x.min}–${x.max}` : has(x.min) ? `min. ${x.min}` : has(x.max) ? `maks. ${x.max}` : "";
+    if(val!=="") out.push(`${f.label}${side}: ${val}`); }
+  for(const [k,l] of [["parity","Parity"],["floatFilterE","Float kr."],["floatFilter","Float rogów"],["bufferEdge","Bufor kr."],["bufferCorner","Bufor rogów"]]) if(u[k]!=null && u[k]!=="any") out.push(`${l}: ${yes(u[k])}`);
+  for(const a of ADV){ const v=(u.adv||{})[a.id]||[]; if(v.length) out.push(`${a.label}: ${v.slice(0,6).join(", ")}${v.length>6?` i ${v.length-6} więcej`:""}`); }
+  return out.join(" · ");
+}
 function renderScrUseNote(){
   const on=filterActive();
   $("sUse").textContent = on ? "Wyłącz filtr w timerze" : "Użyj filtra w timerze";
@@ -8213,7 +8271,7 @@ async function boot(){
   // po zmianie schematu oznaczeń odśwież widoki timera i scramblera
   $("schemeApply").addEventListener("click", ()=>setTimeout(()=>{ renderLast(); renderFilters(); }, 0));
   // sesje
-  bindPanel(); bindPrep();
+  bindPanel(); bindPrep(); bindScrPanel();
   $("evBar").onclick = e => { const b=e.target.closest("button[data-ev]"); if(b && !b.disabled) switchEvent(b.dataset.ev); };
   $("sessNew").onclick = () => createSession(isM(cur())?"333mbf":"333ni");
   $("sessMore").onclick = () => { $("sessOpts").classList.toggle("hidden"); renderSessOpts(); };
@@ -8234,8 +8292,8 @@ async function boot(){
     if(k==="single" && s.solves.some(x=>(x.n||(x.s||[]).length)!==1)){ toast("Ta sesja ma próby na więcej kostek, więc nie może być typu Single"); renderSessOpts(); return; }
     if(k) s.opts.kind=k; else delete s.opts.kind; syncSet(); renderAllTimer(); };
   $("mbldPrep").onclick = openPrep;
-  $("mbldPrint").onclick = () => { if(TS.mset && TS.mset.ready===TS.mset.n) printMbld(); else toast("Scramble jeszcze się generują"); };
-  $("mbldNew").onclick = () => { if(isSingle(cur()) || confirm("Wygenerować nowy zestaw scrambli? Obecne przepadną.")) newMbldSet(); };
+  $("mbldShow").onclick = openScrPanel;
+  $("mbldNew").onclick = () => { if(dropSetOk()) newMbldSet(); };
   // scrambler
   $("sGo").onclick = runScrList;
   $("sCancel").onclick = () => { cancelJob(SF.job); SF.job=null; $("sCancel").classList.add("hidden"); $("sBar").classList.add("hidden"); if(SF.results.length) ["sCopy","sTxt","sTrain"].forEach(id=>$(id).classList.remove("hidden")); };
@@ -8243,8 +8301,7 @@ async function boot(){
   $("sTxt").onclick = () => download(`bld_scrambles_${stamp()}.txt`, SF.results.map(r=>r.scramble).join("\n")+"\n");
   $("sTrain").onclick = () => startTraining(SF.results.map(r=>({s:r.scramble, how:r.how})), "lista ze Scramblera");
   $("sRes").addEventListener("click", async e=>{ const b=e.target.closest("[data-copy]"); if(!b) return; await copyText(SF.results[+b.dataset.copy].scramble); b.textContent="✓"; setTimeout(()=>b.textContent="kopiuj",1200); });
-  $("sUse").onclick = () => { if(filterActive()){ SET.filterOn=false; } else { const spec=filtersToSpec(); if(!BLD.specActive(spec)){ toast("Najpierw ustaw jakiś filtr."); return; } SET.filterSpec=spec; SET.filterOn=true; SET.filterUi=collectPreset("timer"); }
-    saveSet(); TS.scr=null; TS.pool=[]; refill(); if(!isM(cur())) nextScramble(); else newMbldSet(); renderScrUseNote(); toast(SET.filterOn?"Filtr włączony w timerze":"Filtr w timerze wyłączony"); };
+  $("sUse").onclick = () => { if(setTimerFilter(!filterActive())) toast(SET.filterOn?"Filtr włączony w timerze":"Filtr w timerze wyłączony"); };
   $("pReset").onclick = () => { sfReset(); renderFilters(); };
   $("pSave").onclick = () => { const name=prompt("Nazwa presetu:", "preset"); if(name==null) return; download((name.replace(/[^a-z0-9_\-]/gi,"_")||"preset")+".json", JSON.stringify(collectPreset(name),null,2), "application/json"); };
   $("pLoad").onclick = () => { $("presetFile").value=""; $("presetFile").click(); };
