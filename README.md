@@ -13,6 +13,7 @@ Całość działa offline jako jeden plik `index.html`. Dane zapisują się tylk
 - Scrambler z filtrami (liczba algów w wariancie podstawowym lub z floatami i LTCT, targety, flipy, twisty, cycle breaki, parity, float bufora rogów, pary memo, LTCT) i presetami.
 - Rzadkie filtry: gdy losowanie do skutku nie trafia, stan jest budowany od razu pod filtr z tym samym rozkładem. Każdy scramble pod filtr ma oznaczenie „wyszukany” albo „założony”.
 - Analiza segmentów (drzewo, pary, regresja), liczona na sesjach z timera i sesjach zaimportowanych.
+- Lista sesji z folderami: przenoszenie i zmiana kolejności przeciąganiem, zaznaczanie wielu sesji (Ctrl/Shift), przypinanie, wyszukiwarka. Import z csTimera układa się w lata.
 - Import i eksport: kopia zapasowa csTimera (.txt), CSV oraz pełna kopia w formacie JSON.
 
 ## Budowanie

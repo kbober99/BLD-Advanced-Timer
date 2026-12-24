@@ -36,7 +36,7 @@ function parseTime(v){ // "24.37", "1:02.5", "1:02:03.4" -> ms
 const IDB_NAME="bld-timer", IDB_STORE="kv", SET_KEY="bld-timer-settings";
 const DEF_SET = {swap:{UFR:"UR", UFL:"UL", UBR:"", UBL:""}, hold:0.3, update:"full", split:true, hideUi:true, rot:true, reveal:true, filterOn:false, filterSpec:null, filterUi:null, askMemo:false, showImported:false, dnfCustom:[], postDlg:true, showNet:true, showHist:true, umSkipE:false, umSkipC:false, uiFont:"", timerFont:"", timerSize:"", scrFont:"", scrSize:""};
 let SET = Object.assign({}, DEF_SET);
-let DB = {v:1, sessions:[], cur:null};
+let DB = {v:1, sessions:[], cur:null, folders:[], pins:[]};
 function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(IDB_NAME,1); r.onupgradeneeded=()=>r.result.createObjectStore(IDB_STORE); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
 async function idbSet(k,v){ const db=await idb(); return new Promise((res,rej)=>{ const tx=db.transaction(IDB_STORE,"readwrite"); tx.objectStore(IDB_STORE).put(v,k); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
 async function idbGet(k){ const db=await idb(); return new Promise((res,rej)=>{ const tx=db.transaction(IDB_STORE,"readonly"); const r=tx.objectStore(IDB_STORE).get(k); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
@@ -59,6 +59,8 @@ async function loadAll(){
   if(d && Array.isArray(d.sessions)) DB=d;
   if(!DB.sessions.length){ DB.sessions.push(newSession("3BLD", "333ni")); DB.sessions.push(newSession("MBLD", "333mbf")); DB.cur=DB.sessions[0].id; saveDB(); }
   if(!cur()) DB.cur=DB.sessions[0].id;
+  const first=!Array.isArray(DB.folders); normFolders();
+  if(first){ autoFile(DB.sessions.filter(fromCs)); saveDB(); } // baza sprzed folderów: ułóż import z csTimera w lata
 }
 function newSession(name, event){ return {id:uid(), name, event, created:Date.now(), opts: event==="333mbf" ? {n:10} : {}, solves:[]}; }
 const cur = () => DB.sessions.find(s=>s.id===DB.cur);
@@ -331,7 +333,7 @@ function setTimerState(st){ TM.st=st; const el=timerEl(); el.className="timer "+
   document.body.classList.toggle("keepui", !SET.hideUi); }
 function blocked(e){
   const t=e.target; if(t && (t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT"||t.isContentEditable)) return true;
-  if(document.querySelector("dialog[open]")) return true;
+  if(SP.open || document.querySelector("dialog[open]")) return true;
   if(VIEW!=="timer") return true;
   return false;
 }
@@ -640,15 +642,15 @@ function openMbldResult(r){
 
 /* ===================== panel boczny: sesje, statystyki, lista ===================== */
 function renderSessSel(){
-  const sel=$("sessSel");
-  const ev=cur().event;
-  sel.innerHTML = DB.sessions.filter(s=>s.event===ev && (SET.showImported || !s.src || s.id===DB.cur)).map(s=>`<option value="${s.id}" ${s.id===DB.cur?"selected":""}>${esc(s.name)} (${s.solves.length})</option>`).join("")
-    + `<option value="__new">＋ nowa sesja ${EV[ev]}</option>`;
-  document.querySelectorAll("#evBar button").forEach(b=>b.classList.toggle("on", b.dataset.ev===ev));
+  const c=cur(), f=foldById(fidOf(c)), b=$("sessSel");
+  b.innerHTML = `<span class="ssname">${f?`<span class="muted">${esc(f.name)} / </span>`:""}${esc(c.name)}</span><span class="spn">${c.solves.length}</span><span class="sscar">▾</span>`;
+  b.title = `Sesja: ${c.name}`;
+  document.querySelectorAll("#evBar button").forEach(b=>b.classList.toggle("on", b.dataset.ev===c.event));
+  renderPanel();
 }
 function switchEvent(ev){
   if(!EV[ev] || cur().event===ev) return;
-  DB.lastByEv = DB.lastByEv || {}; DB.lastByEv[cur().event]=DB.cur;
+  SP.sel.clear(); DB.lastByEv = DB.lastByEv || {}; DB.lastByEv[cur().event]=DB.cur;
   let s = DB.sessions.find(x=>x.id===DB.lastByEv[ev] && x.event===ev) || DB.sessions.find(x=>x.event===ev && (SET.showImported || !x.src));
   if(!s){ s=newSession(EV[ev], ev); DB.sessions.push(s); anaMark(); }
   switchSession(s.id);
@@ -658,10 +660,257 @@ function switchSession(id){
   if(!isM(cur())){ TS.mset=null; cancelJob(TS.mjob); TS.mjob=null; nextScramble(); } else renderScramble();
   renderAllTimer();
 }
-function createSession(event){
+function createSession(event, fid){
   const name = prompt(`Nazwa nowej sesji ${EV[event]}:`, `${EV[event]} ${DB.sessions.filter(s=>s.event===event).length+1}`);
-  if(name==null){ renderSessSel(); return; }
-  const s=newSession(name.trim()||EV[event], event); DB.sessions.push(s); switchSession(s.id); anaMark();
+  if(name==null) return;
+  const s=newSession(name.trim()||EV[event], event), to=fid||newSessionFid(event); if(to) s.fid=to;
+  closePanel(); DB.sessions.push(s); switchSession(s.id); anaMark();
+}
+/* ===================== foldery sesji =====================
+   DB.folders = [{id, name, event, parent, auto}] — kolejność w tablicy = kolejność na liście, najwyżej jeden poziom podfolderów.
+   Sesja wskazuje folder przez s.fid; kolejność sesji w folderze = kolejność w DB.sessions. DB.pins = id przypiętych sesji.
+   auto: "cs" = folder importu z csTimera, "cs:2025" = jego podfolder z rokiem. */
+const MONTHS = ["styczeń","luty","marzec","kwiecień","maj","czerwiec","lipiec","sierpień","wrzesień","październik","listopad","grudzień"];
+const foldById = id => id ? DB.folders.find(f=>f.id===id) : undefined;
+const fidOf = s => { const f=foldById(s.fid); return f && f.event===s.event ? f.id : null; };
+const sessStart = s => s.solves.length ? s.solves[0].d||0 : 0;
+const fromCs = s => !!(s.src && s.src.from==="csTimer");
+function normFolders(){
+  if(!Array.isArray(DB.folders)) DB.folders=[];
+  if(!Array.isArray(DB.pins)) DB.pins=[];
+  for(const f of DB.folders){ const p=foldById(f.parent); if(!p || p===f || p.parent || p.event!==f.event) f.parent=null; }
+}
+function addFolder(name, event, parent, auto){
+  const f={id:uid(), name, event, parent:parent||null}; if(auto) f.auto=auto;
+  // lata malejąco, a zwykłe foldery przed folderem csTimera
+  const i=DB.folders.findIndex(x=>x.event===event && (x.parent||null)===f.parent && x.auto && (!auto || x.auto<auto));
+  if(i<0) DB.folders.push(f); else DB.folders.splice(i,0,f);
+  return f;
+}
+function autoFile(list){ // sesje z csTimera -> csTimer / rok, od najnowszych
+  if(!list.length) return;
+  const set=new Set(list); DB.sessions=DB.sessions.filter(s=>!set.has(s));
+  const auto=(ev,key,name,parent)=>DB.folders.find(f=>f.event===ev && f.auto===key) || addFolder(name, ev, parent, key);
+  for(const s of [...list].sort((a,b)=>sessStart(b)-sessStart(a))){
+    const t=sessStart(s), y=t ? new Date(t).getFullYear() : 0;
+    const root=auto(s.event,"cs","csTimer",null);
+    s.fid=auto(s.event,"cs:"+y, y?String(y):"bez daty", root.parent ? null : root.id).id;
+    const i=DB.sessions.findIndex(x=>x.fid===s.fid && fromCs(x) && sessStart(x)<t);
+    if(i<0) DB.sessions.push(s); else DB.sessions.splice(i,0,s);
+  }
+}
+function newSessionFid(event){ // nowa sesja trafia do folderu bieżącej (poza folderami importu)
+  const c=cur(), f=c && c.event===event ? foldById(fidOf(c)) : null; return f && !f.auto ? f.id : null;
+}
+function moveSessions(ids, fid, refId, after){ // refId: wstaw przed/za tą sesją; bez niego na koniec folderu
+  const mv=new Set(ids), moving=DB.sessions.filter(s=>mv.has(s.id)); if(!moving.length) return;
+  const ev=moving[0].event, box=DB.sessions.filter(s=>s.event===ev && fidOf(s)===(fid||null));
+  let p=refId ? box.findIndex(s=>s.id===refId) : -1; p = p<0 ? box.length : p+(after?1:0);
+  while(p<box.length && mv.has(box[p].id)) p++;
+  const next=box[p], rest=DB.sessions.filter(s=>!mv.has(s.id));
+  for(const s of moving){ if(fid) s.fid=fid; else delete s.fid; }
+  if(next) rest.splice(rest.indexOf(next),0,...moving); else rest.push(...moving);
+  DB.sessions=rest; saveDB();
+}
+function pinSessions(ids, refId, after){
+  const mv=new Set(ids), old=DB.pins; let p=refId ? old.indexOf(refId) : -1; p = p<0 ? old.length : p+(after?1:0);
+  while(p<old.length && mv.has(old[p])) p++;
+  const next=old[p], rest=old.filter(x=>!mv.has(x)); rest.splice(next ? rest.indexOf(next) : rest.length, 0, ...ids);
+  DB.pins=rest; saveDB();
+}
+function moveFolder(id, parent, refId, after){
+  const f=foldById(id); if(!f) return;
+  const rest=DB.folders.filter(x=>x!==f); f.parent=parent||null;
+  const i=refId ? rest.findIndex(x=>x.id===refId) : -1;
+  if(i<0) rest.push(f); else rest.splice(i+(after?1:0),0,f);
+  DB.folders=rest; saveDB();
+}
+function deleteFolder(id){ // sesje i podfoldery zostają: trafiają poziom wyżej
+  const f=foldById(id); if(!f) return;
+  for(const s of DB.sessions) if(s.fid===id){ if(f.parent) s.fid=f.parent; else delete s.fid; }
+  for(const x of DB.folders) if(x.parent===id) x.parent=null;
+  DB.folders=DB.folders.filter(x=>x!==f); saveDB();
+}
+// sesje z importu są ukryte (ustawienie), dopóki nie przeniesiesz ich do własnego folderu
+function sessShown(s){ if(!s.src || SET.showImported || s.id===DB.cur) return true; const f=foldById(fidOf(s)); return !!f && !f.auto; }
+
+/* ----- panel listy sesji ----- */
+const SP = {open:false, q:"", sel:new Set(), anchor:null, drag:null, by:null, kids:null, hoverT:null, hoverId:null};
+const spNorm = t => String(t).toLowerCase().replace(/ł/g,"l").normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+const isOpenF = id => !!(SET.openF && SET.openF[id]);
+function setOpenF(id, on){ SET.openF=SET.openF||{}; if(on) SET.openF[id]=1; else delete SET.openF[id]; saveSet(); }
+function spIndex(){ // sesje i podfoldery pogrupowane raz na odświeżenie
+  const ev=cur().event, q=spNorm(SP.q.trim()), fs=DB.folders.filter(f=>f.event===ev), fm=new Map(fs.map(f=>[f.id,f]));
+  SP.by=new Map(); SP.kids=new Map(); SP.hidden=0;
+  for(const f of fs){ const k=f.parent||""; if(!SP.kids.has(k)) SP.kids.set(k,[]); SP.kids.get(k).push(f); }
+  const hit = f => !!f && (spNorm(f.name).includes(q) || hit(fm.get(f.parent)));
+  for(const s of DB.sessions){
+    if(s.event!==ev) continue;
+    if(!sessShown(s)){ SP.hidden++; continue; }
+    const f=fm.get(s.fid); if(q && !spNorm(s.name).includes(q) && !hit(f)) continue;
+    const k=f ? f.id : ""; if(!SP.by.has(k)) SP.by.set(k,[]); SP.by.get(k).push(s);
+  }
+}
+const spCount = f => (SP.by.get(f.id)||[]).length + (SP.kids.get(f.id)||[]).reduce((a,x)=>a+spCount(x),0);
+const spFoldShown = f => spCount(f)>0 || (!SP.q.trim() && (!f.auto || SET.showImported || (SP.kids.get(f.id)||[]).some(spFoldShown)));
+function spRow(s, box, inAuto){
+  const name = inAuto ? s.name.replace(/ \(csTimer\)$/,"") : s.name;
+  return `<div class="sprow${s.id===DB.cur?" cur":""}${SP.sel.has(s.id)?" sel":""}" draggable="true" data-s="${esc(s.id)}" data-box="${esc(box)}" title="${esc(s.name)}"><span class="spname">${esc(name)}</span><span class="spn">${s.solves.length}</span><button class="spmore" title="Opcje sesji">⋯</button></div>`;
+}
+function spBody(f){
+  let h=(SP.kids.get(f.id)||[]).filter(spFoldShown).map(spFolder).join(""), prev=null;
+  const year=/^cs:/.test(f.auto||"");
+  for(const s of SP.by.get(f.id)||[]){
+    if(year && fromCs(s) && sessStart(s)){ const m=MONTHS[new Date(sessStart(s)).getMonth()]; if(m!==prev){ h+=`<div class="spmonth">${m}</div>`; prev=m; } }
+    h+=spRow(s, f.id, !!f.auto);
+  }
+  return h || `<div class="spempty">Pusty folder. Przeciągnij tu sesję.</div>`;
+}
+function spFolder(f){
+  const open=isOpenF(f.id) || !!SP.q.trim();
+  return `<div class="spfwrap"><div class="spfold${open?" open":""}" draggable="true" data-f="${esc(f.id)}" title="${esc(f.name)}"><span class="spcar">▸</span><span class="spname">${esc(f.name)}</span><span class="spn">${spCount(f)}</span><button class="spmore" title="Opcje folderu">⋯</button></div><div class="spkids">${open?spBody(f):""}</div></div>`;
+}
+function renderPanel(){
+  if(!SP.open) return;
+  spIndex(); spMenuClose();
+  const ev=cur().event, q=spNorm(SP.q.trim()), el=$("spList"), top=el.scrollTop;
+  const byId=new Map(DB.sessions.map(s=>[s.id,s]));
+  const pins=DB.pins.map(id=>byId.get(id)).filter(s=>s && s.event===ev && (!q || spNorm(s.name).includes(q)));
+  const folds=(SP.kids.get("")||[]).filter(spFoldShown), root=SP.by.get("")||[];
+  let h="";
+  if(pins.length) h+=`<div class="sphd" data-z="pin">Przypięte</div>`+pins.map(s=>spRow(s,"pin")).join("");
+  if(folds.length) h+=`<div class="sphd">Foldery</div>`+folds.map(spFolder).join("");
+  if(root.length || (folds.length && !q)) h+=`<div class="sphd" data-z="root">Bez folderu</div>`+(root.map(s=>spRow(s,"")).join("") || `<div class="spempty" data-z="root">Przeciągnij tu sesję, żeby wyjąć ją z folderu.</div>`);
+  el.innerHTML = h || `<div class="spempty">Nic nie znaleziono.</div>`; el.scrollTop=top;
+  $("spSel").classList.toggle("hidden", !SP.sel.size);
+  $("spSelN").textContent=`Zaznaczono: ${SP.sel.size}`;
+  const imp=DB.sessions.some(s=>s.event===ev && s.src);
+  $("spFoot").classList.toggle("hidden", !imp);
+  $("spFoot").innerHTML = SET.showImported ? `<button class="linkbtn" data-imp>ukryj sesje z importu</button>` : `Ukryte sesje z importu: ${SP.hidden} · <button class="linkbtn" data-imp>pokaż</button>`;
+}
+function placePanel(){ // position:fixed, bo panel boczny przewija się i przycinałby listę
+  if(!SP.open) return;
+  const r=$("sessSel").getBoundingClientRect(), p=$("sessPanel"), top=Math.max(8, Math.min(r.bottom+6, innerHeight-Math.min(420, innerHeight-16)));
+  p.style.left=Math.max(12, r.left)+"px"; p.style.top=top+"px"; p.style.maxHeight=(innerHeight-top-12)+"px";
+}
+function openPanel(){
+  SP.open=true; SP.q=""; SP.sel.clear(); SP.anchor=null; $("spQ").value="";
+  const f=foldById(fidOf(cur())); if(f){ setOpenF(f.id,true); if(f.parent) setOpenF(f.parent,true); }
+  $("sessPanel").classList.remove("hidden"); $("sessSel").setAttribute("aria-expanded","true"); placePanel(); renderPanel();
+  const c=$("spList").querySelector(".sprow.cur:not([data-box=pin])"); if(c) c.scrollIntoView({block:"nearest"});
+  $("spQ").focus({preventScroll:true});
+}
+function closePanel(){
+  if(!SP.open) return;
+  SP.open=false; spMenuClose(); $("spQ").blur(); $("sessPanel").classList.add("hidden"); $("sessSel").setAttribute("aria-expanded","false");
+}
+function askFolder(parent){ // pyta o nazwę i tworzy folder; null = anulowano
+  const n=prompt(parent ? `Nazwa podfolderu w „${parent.name}”:` : "Nazwa nowego folderu:", ""); if(n==null || !n.trim()) return null;
+  const f=addFolder(n.trim().slice(0,80), cur().event, parent && parent.id); setOpenF(f.id,true); if(parent) setOpenF(parent.id,true);
+  saveDB(); return f;
+}
+function spMenuClose(){ $("spMenu").classList.add("hidden"); }
+function spMenu(x, y, items){
+  const m=$("spMenu");
+  m.innerHTML=items.map((it,i)=>it.head ? `<div class="spmhead">${esc(it.head)}</div>` : `<button data-i="${i}" class="${it.bad?"danger":""}" style="${it.ind?"padding-left:26px":""}" ${it.dis?"disabled":""}>${esc(it.t)}</button>`).join("");
+  m.classList.remove("hidden"); m.scrollTop=0;
+  m.style.left=Math.max(8, Math.min(x, innerWidth-m.offsetWidth-8))+"px"; m.style.top=Math.max(8, Math.min(y, innerHeight-m.offsetHeight-8))+"px";
+  m.onclick=e=>{ const b=e.target.closest("[data-i]"); if(!b) return; e.stopPropagation(); spMenuClose(); items[+b.dataset.i].fn(); };
+}
+function moveMenu(x, y, ids){
+  const ev=cur().event, at=new Set(DB.sessions.filter(s=>ids.includes(s.id)).map(fidOf)), here = id => at.size===1 && at.has(id);
+  const go = f => { moveSessions(ids, f?f.id:null); SP.sel.clear(); renderPanel(); toast(f?`Przeniesiono do „${f.name}”`:"Wyjęto z folderu"); };
+  const items=[{head: ids.length>1 ? `Przenieś ${ids.length} zaznaczone do…` : "Przenieś do…"}, {t:"＋ nowy folder…", fn:()=>{ const f=askFolder(); if(f) go(f); }}, {t:"Bez folderu", dis:here(null), fn:()=>go(null)}];
+  for(const f of DB.folders) if(f.event===ev && !f.parent){ items.push({t:f.name, dis:here(f.id), fn:()=>go(f)});
+    for(const k of DB.folders) if(k.parent===f.id) items.push({t:k.name, ind:true, dis:here(k.id), fn:()=>go(k)}); }
+  spMenu(x, y, items);
+}
+function sessMenu(x, y, id){
+  const s=DB.sessions.find(z=>z.id===id); if(!s) return;
+  const many=SP.sel.size>1 && SP.sel.has(id), ids=many ? DB.sessions.filter(z=>SP.sel.has(z.id)).map(z=>z.id) : [id], pinned=ids.every(z=>DB.pins.includes(z));
+  spMenu(x, y, [
+    {t: many ? `Przenieś zaznaczone (${ids.length}) do…` : "Przenieś do…", fn:()=>moveMenu(x, y, ids)},
+    {t: pinned ? "Odepnij" : "Przypnij na górze", fn:()=>{ if(pinned){ DB.pins=DB.pins.filter(z=>!ids.includes(z)); saveDB(); } else pinSessions(ids.filter(z=>!DB.pins.includes(z))); renderPanel(); }},
+    ...(many ? [] : [{t:"Zmień nazwę…", fn:()=>{ const n=prompt("Nazwa sesji:", s.name); if(n==null || !n.trim()) return; s.name=n.trim(); saveDB(); anaMark(); renderSide(); }}])]);
+}
+function foldMenu(x, y, id){
+  const f=foldById(id); if(!f) return;
+  spMenu(x, y, [
+    {t:"Nowa sesja w folderze…", fn:()=>createSession(f.event, f.id)},
+    ...(f.parent ? [] : [{t:"Nowy podfolder…", fn:()=>{ if(askFolder(f)) renderPanel(); }}]),
+    {t:"Zmień nazwę…", fn:()=>{ const n=prompt("Nazwa folderu:", f.name); if(n==null || !n.trim()) return; f.name=n.trim().slice(0,80); saveDB(); renderPanel(); }},
+    {t:"Usuń folder…", bad:true, fn:()=>{ const p=foldById(f.parent); if(!confirm(`Usunąć folder „${f.name}”? Sesje nie zostaną usunięte, trafią ${p?`do „${p.name}”`:"na listę bez folderu"}.`)) return; deleteFolder(f.id); renderPanel(); }}]);
+}
+function spClearMark(){ $("spList").querySelectorAll(".dbef,.daft,.dinto").forEach(x=>x.classList.remove("dbef","daft","dinto")); }
+function dropPlan(e){ // co się stanie po upuszczeniu: {el, cls, run}
+  const el=e.target.closest("[data-s],[data-f],[data-z]"), D=SP.drag; if(!el || !D) return null;
+  const r=el.getBoundingClientRect(), y=(e.clientY-r.top)/r.height, after=y>=.5, side=after?"daft":"dbef";
+  if(D.ids){
+    const into=(fid,name)=>({el, cls:"dinto", run:()=>{ moveSessions(D.ids, fid); toast(name?`Przeniesiono do „${name}”`:"Wyjęto z folderu"); }});
+    if(el.dataset.z==="pin") return {el, cls:"dinto", run:()=>pinSessions(D.ids, DB.pins[0], false)};
+    if(el.dataset.z) return into(null);
+    if(el.dataset.f) return into(el.dataset.f, foldById(el.dataset.f).name);
+    if(el.dataset.box==="pin") return {el, cls:side, run:()=>pinSessions(D.ids, el.dataset.s, after)};
+    return {el, cls:side, run:()=>moveSessions(D.ids, el.dataset.box||null, el.dataset.s, after)};
+  }
+  const f=foldById(D.fold); if(!f) return null;
+  if(el.dataset.z==="root") return {el, cls:"dbef", run:()=>moveFolder(f.id, null)};
+  const t=foldById(el.dataset.f); if(!t || t===f || t.parent===f.id) return null;
+  const hasKids=DB.folders.some(x=>x.parent===f.id);
+  if(t.parent) return hasKids ? null : {el, cls:side, run:()=>moveFolder(f.id, t.parent, t.id, after)};
+  if(!hasKids && y>.3 && y<.7) return {el, cls:"dinto", run:()=>{ moveFolder(f.id, t.id); setOpenF(t.id,true); }};
+  return {el, cls:side, run:()=>moveFolder(f.id, null, t.id, after)};
+}
+function toggleFold(el, on){ // rozwija w miejscu, bez przebudowy listy (działa też w trakcie przeciągania)
+  const f=foldById(el.dataset.f); if(!f) return;
+  setOpenF(f.id, on); el.classList.toggle("open", on); el.nextElementSibling.innerHTML = on ? spBody(f) : "";
+}
+function bindPanel(){
+  const L=$("spList"), P=$("sessPanel");
+  $("sessSel").onclick=()=>SP.open ? closePanel() : openPanel();
+  document.addEventListener("pointerdown", e=>{ if(!SP.open) return; if(!e.target.closest("#spMenu")) spMenuClose(); if(!e.target.closest("#sessPanel,#sessSel,#evBar")) closePanel(); }, true);
+  document.addEventListener("keydown", e=>{ if(!SP.open || e.key!=="Escape") return; e.preventDefault(); if(!$("spMenu").classList.contains("hidden")) spMenuClose(); else if(SP.sel.size){ SP.sel.clear(); renderPanel(); } else closePanel(); });
+  window.addEventListener("resize", placePanel);
+  document.addEventListener("scroll", e=>{ if(SP.open && !(e.target.closest && e.target.closest("#sessPanel"))) placePanel(); }, true);
+  $("spQ").oninput=()=>{ SP.q=$("spQ").value; L.scrollTop=0; renderPanel(); };
+  $("spQ").onkeydown=e=>{ if(e.key!=="Enter" || !SP.q.trim()) return; const r=L.querySelector("[data-s]"); if(r){ e.preventDefault(); closePanel(); switchSession(r.dataset.s); } };
+  $("spNewF").onclick=()=>{ const f=askFolder(); if(!f) return; SP.q=$("spQ").value=""; renderPanel(); const el=[...L.querySelectorAll("[data-f]")].find(x=>x.dataset.f===f.id); if(el) el.scrollIntoView({block:"nearest"}); };
+  $("spMove").onclick=e=>{ const r=e.currentTarget.getBoundingClientRect(); moveMenu(r.left, r.bottom+4, [...SP.sel]); };
+  $("spUnsel").onclick=()=>{ SP.sel.clear(); renderPanel(); };
+  $("spFoot").onclick=e=>{ if(!e.target.closest("[data-imp]")) return; SET.showImported=!SET.showImported; $("setShowImp").checked=SET.showImported; SP.sel.clear(); saveSet(); renderPanel(); };
+  L.onclick=e=>{
+    const more=e.target.closest(".spmore"), row=e.target.closest("[data-s]"), fo=e.target.closest("[data-f]");
+    if(more){ const r=more.getBoundingClientRect(); if(row) sessMenu(r.left, r.bottom+2, row.dataset.s); else foldMenu(r.left, r.bottom+2, fo.dataset.f); return; }
+    if(fo){ if(!SP.q.trim()) toggleFold(fo, !isOpenF(fo.dataset.f)); return; }
+    if(!row) return;
+    const id=row.dataset.s;
+    if(e.shiftKey && SP.anchor){ const all=[...L.querySelectorAll("[data-s]:not([data-box=pin])")].map(x=>x.dataset.s), a=all.indexOf(SP.anchor), b=all.indexOf(id);
+      if(a>=0 && b>=0) for(let i=Math.min(a,b);i<=Math.max(a,b);i++) SP.sel.add(all[i]); renderPanel(); return; }
+    if(e.ctrlKey || e.metaKey || e.shiftKey){ if(SP.sel.has(id)) SP.sel.delete(id); else SP.sel.add(id); SP.anchor=id; renderPanel(); return; }
+    closePanel(); if(id!==DB.cur) switchSession(id);
+  };
+  L.oncontextmenu=e=>{ const row=e.target.closest("[data-s]"), fo=e.target.closest("[data-f]"); if(!row && !fo) return; e.preventDefault(); if(row) sessMenu(e.clientX, e.clientY, row.dataset.s); else foldMenu(e.clientX, e.clientY, fo.dataset.f); };
+  L.ondragstart=e=>{
+    const el=e.target.closest && e.target.closest("[data-s],[data-f]"); if(!el) return; spMenuClose();
+    if(el.dataset.f) SP.drag={fold:el.dataset.f};
+    else { const id=el.dataset.s; SP.drag={ids: SP.sel.has(id) ? DB.sessions.filter(s=>SP.sel.has(s.id)).map(s=>s.id) : [id]}; }
+    e.dataTransfer.effectAllowed="move"; e.dataTransfer.setData("text/plain", el.title);
+    if(SP.drag.ids && SP.drag.ids.length>1){ const g=$("spGhost"); g.textContent=`Sesje: ${SP.drag.ids.length}`; e.dataTransfer.setDragImage(g, -8, -8); }
+    el.classList.add("dragging");
+  };
+  const hoverOff=()=>{ clearTimeout(SP.hoverT); SP.hoverId=null; };
+  P.ondragover=e=>{
+    if(!SP.drag) return;
+    const r=L.getBoundingClientRect(); if(e.clientY<r.top+34) L.scrollTop-=14; else if(e.clientY>r.bottom-34) L.scrollTop+=14;
+    const p=dropPlan(e); spClearMark(); if(!p){ hoverOff(); return; }
+    e.preventDefault(); e.dataTransfer.dropEffect="move"; p.el.classList.add(p.cls);
+    const id=p.cls==="dinto" && p.el.dataset.f; // przytrzymanie nad zwiniętym folderem rozwija go
+    if(!id || p.el.classList.contains("open")) hoverOff();
+    else if(SP.hoverId!==id){ hoverOff(); SP.hoverId=id; SP.hoverT=setTimeout(()=>{ if(SP.drag && SP.hoverId===id) toggleFold(p.el, true); }, 650); }
+  };
+  P.ondragleave=e=>{ if(!P.contains(e.relatedTarget)){ spClearMark(); hoverOff(); } };
+  P.ondrop=e=>{ const p=dropPlan(e); hoverOff(); if(!p) return; e.preventDefault(); p.run(); SP.drag=null; SP.sel.clear(); renderPanel(); };
+  P.ondragend=()=>{ SP.drag=null; hoverOff(); spClearMark(); L.querySelectorAll(".dragging").forEach(x=>x.classList.remove("dragging")); };
 }
 function statsTable(head, rows){
   return `<table class="sttab"><thead><tr><th></th>${head.map(h=>`<th class="num">${h}</th>`).join("")}</tr></thead><tbody>`
@@ -848,7 +1097,7 @@ function startTraining(list, name){
   q("[data-ok]").onclick=()=>{
     const where=q('input[name="trWhere"]:checked').value;
     closeDlg(d);
-    if(where==="new"){ const s=newSession(q("#trName").value.trim()||defName, "333ni"); DB.sessions.push(s); switchSession(s.id); anaMark(); }
+    if(where==="new"){ const s=newSession(q("#trName").value.trim()||defName, "333ni"), to=newSessionFid("333ni"); if(to) s.fid=to; DB.sessions.push(s); switchSession(s.id); anaMark(); }
     else if(q("#trSess").value!==c.id) switchSession(q("#trSess").value);
     beginTraining(list, name);
   };
@@ -896,7 +1145,7 @@ const tsToMs = ts => ts>1e12 ? ts : ts*1000;
 function parseMbfScrambles(str){ return String(str||"").split(/\r?\n/).map(l=>l.replace(/^\s*\d+\)\s*/,"").trim()).filter(Boolean); }
 function importCsBackup(d){
   let meta=(d.properties||{}).sessionData; if(typeof meta==="string"){ try{ meta=JSON.parse(meta); }catch(e){ meta={}; } } meta=meta||{};
-  const rep={sessions:0, added:0, skipped:0, mbf:0};
+  const rep={sessions:0, added:0, skipped:0, mbf:0}, fresh=[];
   for(const key of Object.keys(d)){
     const m=key.match(/^session(\d+)$/); if(!m || !Array.isArray(d[key]) || !d[key].length) continue;
     const info=meta[m[1]]||{}, opt=info.opt||{}, type=opt.scrType||"333";
@@ -904,7 +1153,7 @@ function importCsBackup(d){
     const name = info.name!=null ? String(info.name) : "sesja "+m[1];
     const srcKey = "cs:"+m[1]+":"+name;
     let sess = DB.sessions.find(s=>s.src && s.src.key===srcKey);
-    if(!sess){ sess=newSession(name+" (csTimer)", type); sess.src={key:srcKey, from:"csTimer"}; DB.sessions.push(sess); rep.sessions++; }
+    if(!sess){ sess=newSession(name+" (csTimer)", type); sess.src={key:srcKey, from:"csTimer"}; DB.sessions.push(sess); fresh.push(sess); rep.sessions++; }
     const have=new Set(sess.solves.map(s=>s.d+"|"+(Array.isArray(s.s)?s.s.join("\n"):s.s)));
     for(const r of d[key]){
       if(!Array.isArray(r) || !Array.isArray(r[0])) continue;
@@ -925,18 +1174,33 @@ function importCsBackup(d){
     }
     sess.solves.sort((a,b)=>a.d-b.d);
   }
+  autoFile(fresh);
   return rep;
 }
+function importFolders(list){ // zwraca mapę: id folderu w kopii -> id folderu tutaj
+  const map=new Map(), fresh=[];
+  for(const f of list){
+    if(!f || !f.id || !EV[f.event]) continue;
+    let x=DB.folders.find(y=>y.event===f.event && (y.id===f.id || (f.auto && y.auto===f.auto)));
+    if(!x){ x={id:String(f.id), name:String(f.name||"folder"), event:f.event, parent:null}; if(f.auto) x.auto=String(f.auto); DB.folders.push(x); fresh.push([x,f.parent]); }
+    map.set(f.id, x.id);
+  }
+  for(const [x,p] of fresh) x.parent=map.get(p)||null;
+  normFolders(); return map;
+}
 function importOwn(d){
-  const rep={sessions:0, added:0, skipped:0};
+  const rep={sessions:0, added:0, skipped:0}, hasF=Array.isArray(d.folders), fmap=importFolders(hasF?d.folders:[]), fresh=[];
   for(const s of d.sessions||[]){
     if(!s || !Array.isArray(s.solves) || !EV[s.event]) { rep.skipped++; continue; }
     let sess=DB.sessions.find(x=>x.id===s.id);
-    if(!sess){ sess=Object.assign(newSession(s.name, s.event), {id:s.id, created:s.created||Date.now(), opts:s.opts||{}, src:s.src}); sess.solves=[]; DB.sessions.push(sess); rep.sessions++; }
+    if(!sess){ sess=Object.assign(newSession(s.name, s.event), {id:s.id, created:s.created||Date.now(), opts:s.opts||{}, src:s.src}); sess.solves=[]; DB.sessions.push(sess); rep.sessions++; if(!hasF && fromCs(sess)) fresh.push(sess); }
+    if(!fidOf(sess) && fmap.has(s.fid)) sess.fid=fmap.get(s.fid);
     const have=new Set(sess.solves.map(x=>x.id));
     for(const x of s.solves){ if(have.has(x.id)) continue; sess.solves.push(x); rep.added++; }
     sess.solves.sort((a,b)=>a.d-b.d);
   }
+  autoFile(fresh); // kopia sprzed folderów
+  if(Array.isArray(d.pins)) for(const id of d.pins) if(!DB.pins.includes(id) && DB.sessions.some(s=>s.id===id)) DB.pins.push(id);
   return rep;
 }
 function importCsv(name, text){
@@ -983,7 +1247,7 @@ function exportCs(sessions){
   out.properties = {sessionData: JSON.stringify(meta)};
   return JSON.stringify(out);
 }
-const exportOwn = sessions => JSON.stringify({app:"bld-timer", v:1, exported:Date.now(), sessions});
+const exportOwn = sessions => JSON.stringify({app:"bld-timer", v:1, exported:Date.now(), sessions, folders:DB.folders, pins:DB.pins});
 
 /* ===================== analiza: integracja z analizatorem ===================== */
 let VIEW="timer", ANATAB="3bld", anaDataDirty=true;
@@ -1329,7 +1593,7 @@ function bindSettings(){
   $("dExportCs").onclick=()=>download(`bld_timer_cstimer_${stamp()}.txt`, exportCs(DB.sessions));
   $("dExportJson").onclick=()=>download(`bld_timer_kopia_${stamp()}.json`, exportOwn(DB.sessions), "application/json");
   $("dClear").onclick=()=>{ if(!confirm("Usunąć WSZYSTKIE sesje i ułożenia z tej przeglądarki? Tego nie da się cofnąć.")) return; if(!confirm("Na pewno? Najpierw zrób kopię (przyciski obok).")) return;
-    DB={v:1, sessions:[], cur:null}; DB.sessions.push(newSession("3BLD","333ni")); DB.sessions.push(newSession("MBLD","333mbf")); DB.cur=DB.sessions[0].id; saveDB(true); anaMark(); switchSession(DB.cur); toast("Dane usunięte"); };
+    DB={v:1, sessions:[], cur:null, folders:[], pins:[]}; DB.sessions.push(newSession("3BLD","333ni")); DB.sessions.push(newSession("MBLD","333mbf")); DB.cur=DB.sessions[0].id; saveDB(true); anaMark(); switchSession(DB.cur); toast("Dane usunięte"); };
 }
 
 /* ===================== start ===================== */
@@ -1348,13 +1612,15 @@ async function boot(){
   // po zmianie schematu oznaczeń odśwież widoki timera i scramblera
   $("schemeApply").addEventListener("click", ()=>setTimeout(()=>{ renderLast(); renderFilters(); }, 0));
   // sesje
-  $("sessSel").onchange = e => { const v=e.target.value; if(v==="__new") createSession(cur().event); else switchSession(v); };
+  bindPanel();
   $("evBar").onclick = e => { const b=e.target.closest("button[data-ev]"); if(b && !b.disabled) switchEvent(b.dataset.ev); };
   $("sessNew").onclick = () => createSession(isM(cur())?"333mbf":"333ni");
   $("sessMore").onclick = () => { $("sessOpts").classList.toggle("hidden"); renderSessOpts(); };
   $("sessRename").onclick = () => { const s=cur(), n=$("sessName").value.trim(); if(n){ s.name=n; saveDB(); anaMark(); renderSide(); toast("Zmieniono nazwę"); } };
   $("sessDel").onclick = () => { const s=cur(); if(!confirm(`Usunąć sesję „${s.name}” (${s.solves.length} wyników)? Tego nie da się cofnąć.`)) return;
-    DB.sessions=DB.sessions.filter(x=>x!==s); if(!DB.sessions.length) DB.sessions.push(newSession("3BLD","333ni")); saveDB(); anaMark(); switchSession(DB.sessions[0].id); $("sessOpts").classList.add("hidden"); };
+    DB.sessions=DB.sessions.filter(x=>x!==s); DB.pins=DB.pins.filter(x=>x!==s.id); if(!DB.sessions.length) DB.sessions.push(newSession("3BLD","333ni"));
+    const same=DB.sessions.filter(x=>x.event===s.event && sessShown(x)), next=same.filter(x=>fidOf(x)===fidOf(s)).pop() || same.pop() || DB.sessions[0]; // ostatnia z tego samego folderu
+    saveDB(); anaMark(); switchSession(next.id); $("sessOpts").classList.add("hidden"); };
   $("sessExport").onclick = () => { const s=cur(); download(`${s.name.replace(/[^\w\-]+/g,"_")}_${stamp()}.txt`, exportCs([s])); };
   $("addManual").onclick = addManual;
   // scramble
