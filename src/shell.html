@@ -193,7 +193,7 @@
     <section class="panel">
       <h3 class="h3">MBLD: Single</h3>
       <label class="tog"><input type="checkbox" id="setAskMemoM"><span>Sprawdzaj memo po próbie Single</span></label>
-      <p class="note">Memo jest sprawdzane litera po literze według zasad MBLD: krawędzie przed rogami i weak swap. Wybór celu włamania i float są dowolne, liczy się tylko to, czy memo układa kostkę.</p>
+      <p class="note">Memo jest sprawdzane litera po literze według zasad MBLD: krawędzie przed rogami i weak swap. Floaty są na razie pomijane, więc liczą się tylko bufory UF i UFR. Cel włamania jest dowolny, liczy się tylko to, czy memo układa kostkę.</p>
       <div id="deepStatsM" style="margin-top:12px"></div>
     </section>
   </div>
@@ -258,6 +258,9 @@
     <p class="note" style="margin:0 0 10px">Skoroszyt .xlsx z arkuszami pałaców (kolumny Paczka, Kostka, Pokój, Lokacja, Akcja) i listą par (Para, Obiekt, Postać). Plik jest czytany tylko w tej przeglądarce i nigdzie nie jest wysyłany, trafia za to do pełnej kopii .json. Po zmianach w pliku wczytaj go ponownie: układy i próby zostają.</p>
     <div class="row" style="gap:8px"><button id="palLoad">Wczytaj plik .xlsx</button><button id="palDel" class="danger hidden">Usuń pałace</button></div>
     <div id="palInfo"></div>
+    <details style="margin-top:12px"><summary class="small" style="cursor:pointer">Własne obrazy na flipy i twisty oraz czynności na parity</summary>
+      <p class="note">Możesz je też wpisywać w oknie po próbie Single, gdy się pojawią. Zostają w tej przeglądarce i w pełnej kopii .json.</p>
+      <div id="turnList"></div></details>
   </section>
   <section class="panel">
     <h3 class="h3">Dane</h3>

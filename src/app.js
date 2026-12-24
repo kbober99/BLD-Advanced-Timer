@@ -399,6 +399,7 @@ async function importPalace(file){
 }
 const pickPalaceFile = () => { $("palFile").value=""; $("palFile").click(); };
 function renderPalaceInfo(){
+  renderTurns();
   const d=DB.palace; $("palDel").classList.toggle("hidden", !d); $("palLoad").textContent = d ? "Wczytaj plik ponownie" : "Wczytaj plik .xlsx";
   $("palInfo").innerHTML = !d ? `<p class="note">Brak wczytanego pałacu. Próby można układać na samych literach paczek.</p>`
     : `<table class="sttab" style="max-width:640px;margin-top:10px"><thead><tr><th>Pałac</th><th>Paczki</th><th>Kostki</th><th>Lokacje</th><th>Akcje</th></tr></thead><tbody>${MB.summary(d).map(p=>`<tr><th>${esc(p.name)}</th><td>${p.packs}</td><td>${p.cubes}${p.empty?` <span class="muted">(${p.empty} bez lokacji)</span>`:""}</td><td>${p.locs}</td><td>${p.acts}</td></tr>`).join("")}</tbody></table>
@@ -647,6 +648,7 @@ function bindPrep(){
   d.addEventListener("cancel", e=>{ if(!$("prPop").classList.contains("hidden")){ e.preventDefault(); prepPopClose(); } });
   d.addEventListener("close", ()=>{ d.innerHTML=""; if(document.activeElement && document.activeElement!==document.body) document.activeElement.blur(); });
   $("palFile").onchange=()=>{ const f=$("palFile").files[0]; if(f) importPalace(f); };
+  $("turnList").addEventListener("input", e=>{ if(e.target.dataset.key) setTurn(e.target.dataset.key, e.target.value); });
   $("palLoad").onclick=pickPalaceFile;
   $("palDel").onclick=()=>{ if(!confirm("Usunąć wczytane pałace i pary z tej przeglądarki? Układy i próby zostaną, a po ponownym wczytaniu pliku lokacje wrócą.")) return; DB.palace=null; saveDB(); renderPalaceInfo(); if(isM(cur())) syncSet(); };
 }
@@ -660,9 +662,89 @@ function saveSingle(r){ // jak w 3BLD: próba zapisuje się od razu, a okno po p
   setSingle(sv, true); if(ms && ms.how[0]) sv.g=ms.how[0];
   afterAttempt(sess, sv); if(SET.postDlg) setTimeout(()=>postSolve(sess, sv), 0);
 }
-function placeHtml(sv){ // miejsce w pałacu i jego 3 lokacje
-  const p=sv.pl && MB.normPlan(sv.pl, DB.palace), c=p && MB.cubes(p)[0]; if(!c || c.pal===MB.NONE) return "";
-  return `<div class="prtip" style="min-height:0"><b>${esc(MB.cubeName(c,true))}</b> ${roomsHtml(c.pal,c.pack,c.c)}</div>`;
+/* ---- obrazy: pokoje 1–2 = krawędzie i flipy, pokój 3 = rogi, twisty i parity ----
+   DB.turns = własne obrazy obrotów i czynności na parity, klucze w wewnętrznym schemacie liter: "f:A" flip, "t:s" twist, "p:B" parity, "l:Bs" LTCT.
+   sv.im = {e:"pop…", c:"po…"}: wybór postaci (p) lub obiektu (o) dla kolejnych par z sv.um. */
+const imagesOn = () => !!(DB.palace && Object.keys(DB.palace.pairs||{}).length);
+const KIND = {p:"postać", o:"obiekt"};
+const turnText = k => (DB.turns && DB.turns[k]) || "";
+function setTurn(k, v){ DB.turns=DB.turns||{}; v=v.trim().slice(0,80); if(v) DB.turns[k]=v; else delete DB.turns[k]; saveDB(); }
+const imgOf = (pair, kind) => { const x=((DB.palace||{}).pairs||{})[pair]; return (x && x[kind]) || ""; };
+/** pokoje próby Single: [{n, loc, act, items}]; e/c = pary (null = pominięte), kinds = {e,c}: wybór według numeru pary */
+function imageRooms(sv, e, c, kinds){
+  const f=featSv(sv), g=uf(f); if(!g || !g.ok) return [];
+  const p=sv.pl && MB.normPlan(sv.pl, DB.palace), at=p && MB.cubes(p)[0], locs=(at && MB.roomsOf(DB.palace,at.pal,at.pack,at.c))||[];
+  const inner=schemeMaps(state.scheme, INTERNAL_SCHEME).c, ur=uf({ok:true, edge_pairs:["G"], corner_pairs:[]}).edge_pairs[0];
+  const pairItem=(src,k,raw)=>({src, k, pair: src==="e" && raw.length===1 && k===e.length-1 ? raw+ur : raw});   // samotny ostatni target krawędzi dopełnia UR
+  const turn=(key,label)=>({key, label});
+  const E=e ? [...e.map((x,k)=>pairItem("e",k,x)), ...f.flip_edges.map((l,i)=>turn("f:"+l, `flip ${g.flip_edges[i]}`))] : null, C=c ? [] : null; let lt="";
+  if(c){
+    c.forEach((x,k)=>{ if(k<c.length-1 || x.length>1 && !isLtct(x)) C.push(pairItem("c",k,x));
+      else if(isLtct(x) && x.length===2){ lt=inner(x[1].toUpperCase()).toLowerCase(); C.push(Object.assign(turn(`l:${inner(x[0])}${lt}`, `LTCT ${x}`), {src:"c", k, last:true})); }
+      else C.push(Object.assign(turn("p:"+inner(x.toUpperCase()), `parity ${x.toUpperCase()}`), {src:"c", k, last:true})); });
+    f.twist_corners.forEach((l,i)=>{ if(l!==lt) C.push(turn("t:"+l, `twist ${g.twist_corners[i]}`)); });
+  }
+  if(C) C.sort((a,b)=>!!a.last-!!b.last);   // czynność na parity zamyka historię
+  const room=(n,items)=>({n, loc:(locs[n-1]||{}).l||"", act:(locs[n-1]||{}).a||"", items:items && items.map((it,i)=>{
+    if(it.key) return Object.assign(it, {text:turnText(it.key)});
+    const kind=(kinds[it.src]||{})[it.k] || (i%2 ? "o" : "p"); return Object.assign(it, {kind, text:imgOf(it.pair,kind)}); })});
+  return [room(1,E && E.slice(0,3)), room(2,E && E.slice(3)), room(3,C)];
+}
+function storyHtml(r){ // zdanie pokoju; parity i LTCT to czynność, więc idą na koniec
+  if(!r.items || !r.items.length) return "";
+  const main=r.items.filter(x=>!x.last), end=r.items.filter(x=>x.last);
+  const name=x=>`<span class="im ${x.kind||"t"}">${esc(x.text || x.pair || x.label)}</span>`;
+  return [MB.story(r.act, main.length).map(x=>x.t!=null ? esc(x.t) : x.i===0 ? `<b>${name(main[0])}</b>` : name(main[x.i])).join(""), ...end.map(name)].filter(Boolean).join("; na koniec: ");
+}
+const kindMap = t => Object.fromEntries([...(t||"")].map((x,i)=>[i,x]));
+/** te same pokoje tylko do odczytu (szczegóły próby) */
+function placeHtml(sv){
+  const c=sv.pl && MB.normPlan(sv.pl, DB.palace), at=c && MB.cubes(c)[0], name=at && at.pal!==MB.NONE ? MB.cubeName(at,true) : "";
+  if(!imagesOn()) return name ? `<div class="prtip" style="min-height:0"><b>${esc(name)}</b> ${roomsHtml(at.pal,at.pack,at.c)}</div>` : "";
+  const g=uf(featSv(sv)); if(!g || !g.ok) return "";
+  const um=sv.um || {e:g.edge_pairs.join(" "), c:g.corner_pairs.join(" ")}, im=sv.um && sv.im || {};
+  const rooms=imageRooms(sv, um.e==null?null:parsePairs(um.e), um.c==null?null:parsePairs(um.c,true), {e:kindMap(im.e), c:kindMap(im.c)});
+  return `<div class="small muted" style="margin-top:8px">${name?`Kostka ${esc(name)} · `:""}obrazy według ${sv.um?"Twojego memo":"memo z Analizera"}</div>
+    ${rooms.filter(r=>r.items && r.items.length).map(r=>`<div class="rmst"><div class="prm"><b>Pokój ${r.n}</b>${r.loc?` · ${esc(r.loc)}`:""}</div><div class="rmit">${r.items.map(x=>`<span><code class="pc">${esc(x.pair||x.label)}</code> <span class="im ${x.kind||"t"}">${x.text?esc(x.text):`<span class="muted">brak obrazu</span>`}</span></span>`).join("")}</div><div class="pstory">${storyHtml(r)}</div></div>`).join("")}`;
+}
+/** Dokłada do pól memo nagłówki pokoi, obrazy pod parami, kafelki obrotów i zdania. Pola zostają na miejscu w DOM, układ robi CSS order. */
+function drawImages(box, type, rooms, bad){
+  const P=box.querySelector(".pcells"), items=[...P.querySelectorAll(".pitem")], val=x=>x.querySelector(".pcell").value, n=items.filter(val).length;
+  P.querySelectorAll(".prm,.pstory").forEach(x=>x.remove());
+  const flat=rooms.flatMap(r=>(r.items||[]).map(x=>({x, r}))), roomAt=k=>type==="c" ? 3 : k<3 ? 1 : 2, tail=roomAt(n); let k=0;
+  for(const el of items){
+    const on=!!val(el), at=on ? flat.find(z=>z.x.src===type && z.x.k===k) : null, x=at && at.x, b=el.querySelector(".pimg"), t=el.querySelector(".ptext"), w=el.querySelector(".pwant");
+    el.classList.toggle("tail", !on); el.style.order=roomAt(on?k:n)*100+10+2*(on?k:n);
+    b.classList.toggle("hidden", !!(x && x.key)); t.classList.toggle("hidden", !(x && x.key));
+    if(x && x.key){ if(t.dataset.key!==x.key){ t.dataset.key=x.key; t.value=x.text; } t.placeholder=x.label+": wpisz czynność"; t.title=x.label; }
+    else { b.className="pimg "+(x ? x.kind : ""); b.disabled=!x || !x.pair || x.pair.length<2; b.innerHTML = x && x.pair.length===2 ? `<small>${x.kind.toUpperCase()}</small> ${x.text ? esc(x.text) : `<i>brak w pliku</i>`}` : "&nbsp;";
+      b.title = x && x.pair.length===2 ? `${x.pair}: ${KIND[x.kind]}. Kliknij albo naciśnij ↑ ↓, żeby zmienić na: ${imgOf(x.pair, x.kind==="p"?"o":"p")||"brak w pliku"}` : ""; }
+    const want=bad && on && bad.pair===k ? bad.wantPair : ""; w.textContent = want ? `powinno być ${want}${x && x.kind && imgOf(want,x.kind) ? `: ${imgOf(want,x.kind)}` : ""}` : "";
+    if(on) k++;
+  }
+  // obroty: przebudowa tylko przy zmianie listy, żeby nie tracić fokusu pola tekstowego
+  const turns=flat.filter(z=>z.x.key && !z.x.src), sig=turns.map(z=>z.x.key).join();
+  if(P.dataset.turns!==sig){ P.dataset.turns=sig; P.querySelectorAll(".pturn").forEach(x=>x.remove());
+    P.insertAdjacentHTML("beforeend", turns.map(z=>`<div class="pturn"><span class="ptl">${esc(z.x.label)}</span><input class="ptext" data-key="${esc(z.x.key)}" value="${esc(z.x.text)}" maxlength="80" placeholder="wpisz obraz" autocomplete="off" aria-label="Obraz: ${esc(z.x.label)}"></div>`).join("")); }
+  [...P.querySelectorAll(".pturn")].forEach((el,i)=>{ el.style.order=roomAt(n+i)*100+11+2*(n+i); });
+  for(const r of rooms){ if(!r.items || (!r.items.length && tail!==r.n)) continue;
+    P.insertAdjacentHTML("beforeend", `<div class="prm" style="order:${r.n*100}"><b>Pokój ${r.n}</b>${r.loc?` · ${esc(r.loc)}`:""}</div>${r.items.length?`<div class="pstory" style="order:${r.n*100+99}">${storyHtml(r)}</div>`:""}`); }
+}
+/** para, która powinna stać w miejscu błędu, o ile da się ją jednoznacznie ustalić */
+function wantPair(v, given, ref){
+  if(!v || v.ok || !v.want) return "";
+  if(v.pos===1) return given[v.pair][0]+v.want;
+  const r=ref[v.pair]; return r && r[0]===v.want && given.slice(0,v.pair).join()===ref.slice(0,v.pair).join() ? r : "";
+}
+/* lista własnych obrazów obrotów i parity w ustawieniach */
+function renderTurns(){
+  const box=$("turnList"); if(!box) return;
+  const m=schemeMaps(INTERNAL_SCHEME, state.scheme), L=INTERNAL_SCHEME, e=Object.keys(L.e), out=[];
+  const grid=(t,rows)=>`<div class="sechead" style="margin-top:12px">${t}</div><div class="tngrid">${rows.map(([k,l])=>`<label><span class="ptl">${esc(l)}</span><input class="ptext" data-key="${esc(k)}" value="${esc(turnText(k))}" maxlength="80"></label>`).join("")}</div>`;
+  out.push(grid("Flipy krawędzi", ["UB","UL","UR","DF","DL","DB","DR","FR","FL","BL","BR"].filter(k=>e.includes(k)).map(k=>["f:"+L.e[k], `${m.e(L.e[k])} (${k})`])));
+  out.push(grid("Twisty rogów (mała litera = naklejka, na której leży biały lub żółty)", Object.keys(L.c).filter(k=>!/^[UD]/.test(k) && !/^(?=.*U)(?=.*F)(?=.*R)/.test(k)).map(k=>["t:"+L.c[k].toLowerCase(), `${m.c(L.c[k]).toLowerCase()} (${k})`])));
+  out.push(grid("Parity (ostatni pojedynczy target rogów)", Object.keys(L.c).map(k=>["p:"+L.c[k], m.c(L.c[k])])));
+  box.innerHTML=out.join("");
 }
 /* ---- nowa sesja MBLD: typ i nazwa ---- */
 function kindFolder(kind){ // folder typu sesji; poznajemy go po znaczniku, więc można mu zmienić nazwę
@@ -827,9 +909,13 @@ function userMemoHtml(sv, title){
     ${row("Krawędzie",m.e,m.de,m.ce)}${row("Rogi",m.c,m.dc,m.cc)}${m.lt?`<div><span class="lbl"></span><span class="pill">LTCT: ${esc(m.lt)}</span></div>`:""}</div>`;
 }
 /* ---- pola memo: duże okienko = rząd małych pól na pary ---- */
-function pairBoxHtml(id, pairs, skip, ltct){
-  const cells=[...pairs, ""].map((p,i)=>`<input class="pcell${ltct&&i===pairs.length-1&&/[a-z]/.test(p)?" lt":""}" maxlength="2" placeholder="·" value="${esc(p)}" autocomplete="off" spellcheck="false">`).join("");
-  return `<div class="pbox ${skip?"skip":""} ${ltct?"ltbox":""}" id="${id}"${ltct?' data-ltct="1"':""}><div class="pcells">${cells}</div></div>`;
+function cellHtml(p, lt, img){ // img: pole z miejscem na obraz albo czynność pod parą
+  const inp=`<input class="pcell${lt?" lt":""}" maxlength="2" placeholder="·" value="${esc(p)}" autocomplete="off" spellcheck="false">`;
+  return img ? `<div class="pitem">${inp}<button type="button" class="pimg" tabindex="-1"></button><input class="ptext hidden" maxlength="80" autocomplete="off"><small class="pwant"></small></div>` : inp;
+}
+function pairBoxHtml(id, pairs, skip, ltct, img){
+  const cells=[...pairs, ""].map((p,i)=>cellHtml(p, ltct&&i===pairs.length-1&&/[a-z]/.test(p), img)).join("");
+  return `<div class="pbox ${skip?"skip":""} ${ltct?"ltbox":""}" id="${id}"${ltct?' data-ltct="1"':""}${img?' data-img="1"':""}><div class="pcells">${cells}</div></div>`;
 }
 function pairBoxRead(box){
   const v=[...box.querySelectorAll(".pcell")].map(i=>i.value.replace(/[^A-Za-z]/g,"")).filter(Boolean);
@@ -842,7 +928,7 @@ function ltctNormalize(box){ // tylko ostatni wypełniony kafelek rogów może m
 }
 function pairBoxBind(box, onChange){
   const cellsOf=()=>[...box.querySelectorAll(".pcell")];
-  const ensureTail=()=>{ const c=cellsOf(); if(c[c.length-1].value){ const n=document.createElement("input"); n.className="pcell"; n.maxLength=2; n.placeholder="·"; n.autocomplete="off"; n.spellcheck=false; box.querySelector(".pcells").appendChild(n); } };
+  const ensureTail=()=>{ const c=cellsOf(); if(c[c.length-1].value) box.querySelector(".pcells").insertAdjacentHTML("beforeend", cellHtml("", false, !!box.dataset.img)); };
   const fill=(start, letters)=>{ let c=cellsOf(), i=c.indexOf(start); for(let k=0;k<letters.length;k+=2){ while(i>=c.length){ ensureTail(); c=cellsOf(); } c[i].value=letters.slice(k,k+2); i++; ensureTail(); c=cellsOf(); } const nx=c[Math.min(i,c.length-1)]; nx.focus(); };
   box.addEventListener("input", e=>{ const t=e.target; if(!t.classList.contains("pcell")) return;
     const lt=!!box.dataset.ltct, v=lt ? t.value.replace(/[^A-Za-z]/g,"") : t.value.toUpperCase().replace(/[^A-Z]/g,"");
@@ -879,11 +965,12 @@ function predictHtml(sv, r){
 const fmtNum=(v,d)=>(+v).toFixed(d);
 /* ---- okno po próbie ---- */
 function postSolve(sess, sv, after, forceMemo){
-  const one=isOne(sv), scr=scrOf(sv), d=$("dlgPost"), g=scr?uf(featSv(sv)):null, hasG=!!(g&&g.ok), withMemo=hasG && ((one ? SET.askMemoM : SET.askMemo) || forceMemo);
+  const one=isOne(sv), scr=scrOf(sv), d=$("dlgPost"), g=scr?uf(featSv(sv)):null, hasG=!!(g&&g.ok), img=one && imagesOn(), withMemo=hasG && ((one ? SET.askMemoM : SET.askMemo) || forceMemo);
   const pre = sv.um || (hasG ? {e:g.edge_pairs.join(" "), c:g.corner_pairs.join(" ")} : {e:"",c:""});
   const skipE = sv.um ? sv.um.e==null : !!SET.umSkipE, skipC = sv.um ? sv.um.c==null : !!SET.umSkipC;
   const head=()=>{ const v=val3(sv); return `<div class="pbig ${v===Infinity?"dnf":""}">${v===Infinity?`DNF <span class="muted">(${fmt(sv.t)})</span>`:fmt(v)+(sv.p===2000?"+":"")}</div>
       <div class="psplit">${sv.m!=null?`memo <b>${fmt(sv.m)}</b> · wykonanie <b>${fmt(sv.t-sv.m)}</b>`:`<span class="muted">bez podziału memo / wykonanie</span>`}</div>`; };
+  d.classList.toggle("wide", withMemo && img);
   d.innerHTML = `<div class="dlghead"><div class="small muted">Próba ${sess.solves.indexOf(sv)+1} · ${esc(sess.name)}</div><button data-x title="Zamknij (Esc)">✕</button></div>
     <div class="phead"><div id="pTime"></div><span class="spacer"></span>
       <div class="seg" id="pPen"><button data-p="0" title="Ctrl+1">OK</button>${one?"":`<button data-p="2000" title="Ctrl+2">+2</button>`}<button data-p="-1" title="Ctrl+3">DNF</button></div>
@@ -891,10 +978,10 @@ function postSolve(sess, sv, after, forceMemo){
     <div id="pDnf"></div>
     <div class="pscr one">${scr?esc(scr):`<span class="muted">brak scrambla</span>`}</div>
     ${hasG?`<div class="small muted" style="margin-top:4px"><code class="nota">${esc(g.notation)}</code> ${g.algorithms} alg${g.parity?" · parity":""}${g.flip_edges.length?" · flipy "+esc(g.flip_edges.join(" ")):""}${g.twist_corners&&g.twist_corners.length?" · twisty "+esc(g.twist_corners.join(" ")):""}${one?` · ${weakNote(g)}`:""}</div>`:""}
-    ${one?placeHtml(sv):""}
-    ${withMemo?`<div class="sechead" style="margin-top:12px">Twoje memo <span class="muted small" style="text-transform:none;letter-spacing:0">— wpisane jest memo z Analizera; popraw pary, które zapamiętałeś inaczej</span></div>
-      <div class="prow"><span class="lbl">Krawędzie</span>${pairBoxHtml("pE", parsePairs(pre.e), skipE)}<label class="tog small"><input type="checkbox" id="pSkipE" ${skipE?"checked":""}><span>pomiń</span></label></div>
-      <div class="prow"><span class="lbl" title="Mała litera w ostatnim kafelku = LTCT (np. Gb)">Rogi${g.ltct_code?`<br><span class="ltchint">LTCT? ${esc(g.ltct_code)}</span>`:""}</span>${pairBoxHtml("pC", parsePairs(pre.c, true), skipC, true)}<label class="tog small"><input type="checkbox" id="pSkipC" ${skipC?"checked":""}><span>pomiń</span></label></div>
+    ${one&&!(withMemo&&imagesOn())?placeHtml(sv):""}
+    ${withMemo?`<div class="sechead" style="margin-top:12px">Twoje memo <span class="muted small" style="text-transform:none;letter-spacing:0">— wpisane jest memo z Analizera; popraw pary, które zapamiętałeś inaczej${img?`. Klik w obraz lub ↑ ↓ zmienia postać (P) i obiekt (O)`:""}</span></div>
+      <div class="prow"><span class="lbl">Krawędzie</span>${pairBoxHtml("pE", parsePairs(pre.e), skipE, false, img)}<label class="tog small"><input type="checkbox" id="pSkipE" ${skipE?"checked":""}><span>pomiń</span></label></div>
+      <div class="prow"><span class="lbl" title="Mała litera w ostatnim kafelku = LTCT (np. Gb)">Rogi${g.ltct_code?`<br><span class="ltchint">LTCT? ${esc(g.ltct_code)}</span>`:""}</span>${pairBoxHtml("pC", parsePairs(pre.c, true), skipC, true, img)}<label class="tog small"><input type="checkbox" id="pSkipC" ${skipC?"checked":""}><span>pomiń</span></label></div>
       <div id="pPrev"></div>`:""}
     ${one?"":`<div id="pPred"><div class="sechead" style="margin-top:12px">Próba vs model (Analizer)</div><p class="muted small">liczenie…</p></div>`}
     <div class="dlgfoot"><span class="small muted"><kbd>Enter</kbd> zapisz i dalej · <kbd>Esc</kbd> zamknij · <kbd>Ctrl</kbd>+${one?"<kbd>3</kbd> DNF":"<kbd>2</kbd>/<kbd>3</kbd> +2/DNF"}</span><span class="spacer"></span>
@@ -903,7 +990,16 @@ function postSolve(sess, sv, after, forceMemo){
   const drawHead=()=>{ q("#pTime").innerHTML=head(); d.querySelectorAll("#pPen button").forEach(b=>b.classList.toggle("on", +b.dataset.p===sv.p)); q("#pDnf").innerHTML = sv.p===-1 ? dnfReasonHtml(sv, true) : ""; };
   const curUm=()=>({e: q("#pSkipE").checked?null:pairBoxRead(q("#pE")).join(" "), c: q("#pSkipC").checked?null:pairBoxRead(q("#pC")).join(" ")});
   const prev=()=>{ if(!withMemo) return; q("#pE").classList.toggle("skip", q("#pSkipE").checked); q("#pC").classList.toggle("skip", q("#pSkipC").checked);
-    q("#pPrev").innerHTML=userMemoHtml({s:sv.s, n:sv.n, um:curUm()}, false); };
+    const now={s:sv.s, n:sv.n, um:curUm()}; q("#pPrev").innerHTML=userMemoHtml(now, false); if(img) drawAll(now); };
+  // obrazy: kinds = ręczny wybór postać/obiekt według numeru pary
+  const kinds={e:kindMap((sv.im||{}).e), c:kindMap((sv.im||{}).c)}; let rooms=[];
+  const drawAll=now=>{ const pe=pairBoxRead(q("#pE")), pC=pairBoxRead(q("#pC")), m=memoCompare(now)||{};
+    rooms=imageRooms(sv, pe, pC, kinds);
+    const bad=(v,a,ref)=>v && !v.ok ? {pair:v.pair, wantPair:wantPair(v,a,ref)} : null;
+    drawImages(q("#pE"), "e", rooms.slice(0,2), bad(m.ve,pe,g.edge_pairs)); drawImages(q("#pC"), "c", rooms.slice(2), bad(m.vc,pC,g.corner_pairs)); };
+  const flipKind=el=>{ const box=el.closest(".pbox"), type=box.id==="pE"?"e":"c", k=[...box.querySelectorAll(".pcell")].filter(x=>x.value).indexOf(el.closest(".pitem").querySelector(".pcell"));
+    const it=rooms.flatMap(r=>r.items||[]).find(x=>x.src===type && x.k===k); if(!it || it.key) return; kinds[type][k]=it.kind==="p"?"o":"p"; prev(); };
+  const kindText=type=>{ const a=[]; for(const r of rooms) for(const x of r.items||[]) if(x.src===type) a[x.k]=x.kind||"p"; return a.join(""); };
   let pred; const drawPred=()=>{ if(pred!==undefined && !closed && !one) q("#pPred").innerHTML=predictHtml(sv, pred); };
   const pen=p=>{ setPen(sv, p); drawHead(); drawPred(); };
   let closed=false;
@@ -912,7 +1008,8 @@ function postSolve(sess, sv, after, forceMemo){
     if(withMemo && (mode==="ok"||mode==="same")){
       const um = mode==="same" ? {e:g.edge_pairs.join(" "), c:g.corner_pairs.join(" ")} : curUm();
       SET.umSkipE = um.e==null; SET.umSkipC = um.c==null; saveSet();
-      sv.um = (um.e==null && um.c==null) ? null : um; if(!sv.um) delete sv.um; saveDB(); anaMark(); }
+      sv.um = (um.e==null && um.c==null) ? null : um; if(!sv.um) delete sv.um;
+      if(img && sv.um){ if(mode==="same") rooms=imageRooms(sv, g.edge_pairs, g.corner_pairs, kinds); sv.im={e:kindText("e"), c:kindText("c")}; } else delete sv.im; saveDB(); anaMark(); }
     closeDlg(d); if(document.activeElement) document.activeElement.blur(); renderLast(); after && after(); };
   drawHead(); dnfReasonBind(q("#pDnf"), sv, ()=>renderList());
   q("#pPen").onclick=e=>{ const b=e.target.closest("button[data-p]"); if(b) pen(+b.dataset.p); };
@@ -921,7 +1018,13 @@ function postSolve(sess, sv, after, forceMemo){
   q("[data-x]").onclick=()=>finish("x");
   q("[data-ok]").onclick=()=>finish("ok");
   if(withMemo){ q("[data-same]").onclick=()=>finish("same"); pairBoxBind(q("#pE"), prev); pairBoxBind(q("#pC"), prev);
-    q("#pSkipE").onchange=prev; q("#pSkipC").onchange=prev; prev(); }
+    q("#pSkipE").onchange=prev; q("#pSkipC").onchange=prev; prev();
+    if(img) for(const box of [q("#pE"),q("#pC")]){
+      box.addEventListener("click", e=>{ const b=e.target.closest(".pimg"); if(!b || b.disabled) return; flipKind(b); b.closest(".pitem").querySelector(".pcell").focus(); });
+      box.addEventListener("keydown", e=>{ if((e.key==="ArrowUp"||e.key==="ArrowDown") && e.target.classList.contains("pcell")){ e.preventDefault(); flipKind(e.target); }
+        if(e.key==="Enter" && e.target.classList.contains("ptext")){ e.preventDefault(); e.stopPropagation(); q("[data-ok]").focus(); } });
+      box.addEventListener("input", e=>{ if(!e.target.classList.contains("ptext")) return; setTurn(e.target.dataset.key, e.target.value); prev(); });
+    } }
   d.onkeydown=e=>{
     if(e.key==="Enter"){ e.preventDefault(); finish("ok"); return; }
     if(e.altKey && sv.p===-1 && /^[1-9]$/.test(e.key)){ e.preventDefault(); const r=dnfReasons()[+e.key-1]; const b=r&&q(`#pDnf [data-dr="${r[0]}"]`); if(b) b.click(); return; }
@@ -1606,6 +1709,7 @@ function importOwn(d){
   autoFile(fresh); // kopia sprzed folderów
   if(Array.isArray(d.pins)) for(const id of d.pins) if(!DB.pins.includes(id) && DB.sessions.some(s=>s.id===id)) DB.pins.push(id);
   if(d.palace && Array.isArray(d.palace.palaces) && (!DB.palace || d.palace.at>DB.palace.at)) DB.palace=d.palace;
+  if(d.turns && typeof d.turns==="object") DB.turns=Object.assign({}, d.turns, DB.turns);
   for(const l of Array.isArray(d.layouts)?d.layouts:[]) if(l && !DB.layouts.some(x=>x.id===l.id)) DB.layouts.push(l);
   normMbld();
   return rep;
@@ -1655,7 +1759,7 @@ function exportCs(sessions){
   out.properties = {sessionData: JSON.stringify(meta)};
   return JSON.stringify(out);
 }
-const exportOwn = sessions => JSON.stringify({app:"bld-timer", v:1, exported:Date.now(), sessions, folders:DB.folders, pins:DB.pins, layouts:DB.layouts, palace:DB.palace});
+const exportOwn = sessions => JSON.stringify({app:"bld-timer", v:1, exported:Date.now(), sessions, folders:DB.folders, pins:DB.pins, layouts:DB.layouts, palace:DB.palace, turns:DB.turns});
 
 /* ===================== analiza: integracja z analizatorem ===================== */
 let VIEW="timer", ANATAB="3bld", anaDataDirty=true;

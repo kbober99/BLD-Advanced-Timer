@@ -256,6 +256,22 @@ var MB = (function(){
   const isMulti = plan => new Set(plan.blocks.map(b=>b.pal)).size>1;
   const cubeName = (c, multi) => blockName(c,multi) + (c.pal===UNCL ? "-" : "") + c.c;
 
-  return {MAX_CUBES, NONE, UNCL, readXlsx, buildData, importXlsx, summary, palaces, palaceOf, packOf, roomsOf, size, count, blockOf, copy, cubes, normPlan, freeRanges,
+  /** Zdanie z akcji pokoju: obrazy wchodzą kolejno w miejsca P1, O1, P2. Przy mniejszej liczbie obrazów dalsza część akcji odpada,
+      a obrazy bez miejsca w akcji dopisujemy na końcu. Zwraca kawałki [{t}] i [{i}], gdzie i = numer obrazu. */
+  function story(action, n){
+    const SLOT=["P1","O1","P2"], out=[], used=new Set(); let a=text(action);
+    if(!n) return out;
+    const cut=Math.min(...SLOT.slice(n).map(x=>a.search(new RegExp(x+"(?!\\d)"))).filter(p=>p>=0), Infinity);
+    if(cut<Infinity){ // tnij na granicy części zdania, ale nie przed ostatnim obrazem, który ma swoje miejsce
+      const head=a.slice(0,cut), last=Math.max(...SLOT.slice(0,n).map(x=>head.lastIndexOf(x))), ends=[...head.matchAll(/,|\s(?:i|a|oraz)\s/g)].map(m=>m.index).filter(p=>p>last);
+      a = (ends.length ? head.slice(0,ends[ends.length-1]) : head.trim().replace(/\s+(?:we?|ze?|na|do|od|o|u|po|pod|nad|za|przez|przed|używając)$/i,"")).trim().replace(/,$/,"") + (ends.length ? "" : "…");
+    }
+    for(const part of a.split(/(P1|O1|P2)(?!\d)/)){ const i=SLOT.indexOf(part); if(i>=0 && i<n){ out.push({i}); used.add(i); } else if(part) out.push({t:part}); }
+    const rest=Array.from({length:n},(_,i)=>i).filter(i=>!used.has(i));
+    rest.forEach((i,j)=>{ if(j || out.length) out.push({t: j ? ", " : a ? "; dalej: " : ""}); out.push({i}); });
+    return out;
+  }
+
+  return {MAX_CUBES, story, NONE, UNCL, readXlsx, buildData, importXlsx, summary, palaces, palaceOf, packOf, roomsOf, size, count, blockOf, copy, cubes, normPlan, freeRanges,
     addBlock, removeBlock, removePass, setRange, splitBlock, setCount, makePlan, singlePlan, adoptPlan, blockName, rangeName, isMulti, cubeName};
 })();

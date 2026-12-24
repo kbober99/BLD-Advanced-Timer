@@ -658,6 +658,35 @@ dialog.dlgscr[open]{display:flex;flex-direction:column}
 .spnscr{flex:1;min-width:0;font:600 16px/1.5 var(--scr-font,var(--mono));word-spacing:3px;user-select:text}
 .spnnet{flex:none;width:104px;min-height:78px}
 @media (max-width:600px){ .spnrow{flex-wrap:wrap;gap:4px 10px} .spnrow b{min-width:2.6em} .spnscr{font-size:14px} .spnnet{margin-left:auto} }
+/* obrazy pod parami (okno po próbie Single); --imp = postać, --imo = obiekt */
+:root{--imp:#7a4bb5;--imo:#1d7a63}
+:root[data-theme="dim"],:root[data-theme="dark"],:root[data-theme="nord"],:root[data-theme="violet"],:root[data-theme="forest"],:root[data-theme="contrast"]{--imp:#c9a7f5;--imo:#7ed6bb}
+dialog.dlgpost.wide{width:min(940px,calc(100vw - 32px))}
+.dlgpost.wide .prow{align-items:flex-start}
+.dlgpost.wide .prow>.lbl{padding-top:12px}
+.pbox[data-img]{padding:8px 10px}
+.pbox[data-img] .pcells{gap:6px 8px;align-items:flex-start}
+.prm{flex-basis:100%;font-size:12.5px;color:var(--muted)} .prm b{color:var(--ink)}
+.pcells .prm:not(:first-child){margin-top:2px}
+.pitem,.pturn{display:flex;flex-direction:column;gap:3px;width:118px}
+.pitem .pcell{width:100%}
+.pimg{width:100%;min-height:28px;padding:3px 5px;font-size:12.5px;line-height:1.25;text-align:center;overflow-wrap:anywhere;border-style:solid;background:none}
+.pimg small{font:700 10.5px var(--mono);opacity:.85}
+.pitem.tail{width:46px}
+.pimg i{color:var(--muted)}
+.pimg:disabled{visibility:hidden}
+.pimg.p{color:var(--imp);border-color:var(--imp)} .pimg.o{color:var(--imo);border-color:var(--imo)}
+.im.p{color:var(--imp)} .im.o{color:var(--imo)} .im.t{color:var(--accent)}
+.ptext{width:100%;min-width:0;font-size:12.5px!important;padding:4px 6px!important;color:var(--ink);background:var(--input,transparent);border:1px solid var(--line);border-radius:8px}
+.pwant{color:var(--bad);font-size:11.5px;line-height:1.25} .pwant:empty{display:none}
+.ptl{font:700 13px var(--mono);color:var(--accent);text-align:center;padding:6px 0 5px}
+.pstory{flex-basis:100%;font-size:13.5px;line-height:1.45;padding-bottom:6px;color:var(--ink)}
+.rmst{margin-top:8px} .rmit{display:flex;flex-wrap:wrap;gap:4px 14px;margin:3px 0;font-size:13px}
+.rmst .pstory{padding-bottom:0}
+.tngrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px 14px;margin-top:6px}
+.tngrid label{display:flex;align-items:center;gap:8px} .tngrid .ptl{flex:none;min-width:64px;text-align:left;padding:0}
+@media (max-width:600px){ .dlgpost.wide .prow{flex-wrap:wrap} .dlgpost.wide .pbox{flex-basis:100%;order:3} .pitem,.pturn{width:calc(50% - 4px)} }
+.dlgpost.wide .dlgfoot{position:sticky;bottom:-18px;background:var(--panel);margin:8px 0 -18px;padding:10px 0 18px}
 
 </style>
 </head>
@@ -1139,7 +1168,7 @@ dialog.dlgscr[open]{display:flex;flex-direction:column}
     <section class="panel">
       <h3 class="h3">MBLD: Single</h3>
       <label class="tog"><input type="checkbox" id="setAskMemoM"><span>Sprawdzaj memo po próbie Single</span></label>
-      <p class="note">Memo jest sprawdzane litera po literze według zasad MBLD: krawędzie przed rogami i weak swap. Wybór celu włamania i float są dowolne, liczy się tylko to, czy memo układa kostkę.</p>
+      <p class="note">Memo jest sprawdzane litera po literze według zasad MBLD: krawędzie przed rogami i weak swap. Floaty są na razie pomijane, więc liczą się tylko bufory UF i UFR. Cel włamania jest dowolny, liczy się tylko to, czy memo układa kostkę.</p>
       <div id="deepStatsM" style="margin-top:12px"></div>
     </section>
   </div>
@@ -1217,6 +1246,9 @@ dialog.dlgscr[open]{display:flex;flex-direction:column}
     <p class="note" style="margin:0 0 10px">Skoroszyt .xlsx z arkuszami pałaców (kolumny Paczka, Kostka, Pokój, Lokacja, Akcja) i listą par (Para, Obiekt, Postać). Plik jest czytany tylko w tej przeglądarce i nigdzie nie jest wysyłany, trafia za to do pełnej kopii .json. Po zmianach w pliku wczytaj go ponownie: układy i próby zostają.</p>
     <div class="row" style="gap:8px"><button id="palLoad">Wczytaj plik .xlsx</button><button id="palDel" class="danger hidden">Usuń pałace</button></div>
     <div id="palInfo"></div>
+    <details style="margin-top:12px"><summary class="small" style="cursor:pointer">Własne obrazy na flipy i twisty oraz czynności na parity</summary>
+      <p class="note">Możesz je też wpisywać w oknie po próbie Single, gdy się pojawią. Zostają w tej przeglądarce i w pełnej kopii .json.</p>
+      <div id="turnList"></div></details>
   </section>
   <section class="panel">
     <h3 class="h3">Dane</h3>
@@ -3481,15 +3513,18 @@ var BLD = (function(){
       this.corner_breaks=0; this.edge_breaks=0; this.corner_floats=0; this.edge_floats=0; this.parity=0;
       const hc = homeMap(this.scrambled, 'c');
       const C = memoType(hc, 'c', CORNER_ORDER, this.track);
+      this.setCorners(C);
+      let he = homeMap(this.scrambled, 'e');
+      this.memoswap_pair = '';
+      if(this.parity){ const p = swapPartner(this.parity_buffer); if(p){ he = swapHome(he, 'UF', p); this.memoswap_pair = 'UF-'+p; } }
+      this.setEdges(hc, C, he, memoType(he, 'e', EDGE_ORDER, this.track));
+    }
+    setCorners(C){
       this.memorized_corners = C.letters; this.corner_breaks=C.breaks; this.corner_floats=C.floats; this._fb_c=C.fb;
       this.corner_segments=C.segs; this.corner_used=C.used;
       this.corner_floated = C.floats>0; this.corner_float_buffers = C.segs.slice(1).filter(s=>!s.solved||s.letters.length).map(s=>s.buffer);
       this.parity = C.letters.length%2 ? 1 : 0;
       this.parity_buffer = this.parity ? C.segs[C.segs.length-1].buffer : '';
-      let he = homeMap(this.scrambled, 'e');
-      this.memoswap_pair = '';
-      if(this.parity){ const p = swapPartner(this.parity_buffer); if(p){ he = swapHome(he, 'UF', p); this.memoswap_pair = 'UF-'+p; } }
-      this.setEdges(hc, C, he, memoType(he, 'e', EDGE_ORDER, this.track));
     }
     /** zapisuje memo krawędzi oraz listy ułożonych i obróconych w miejscu */
     setEdges(hc, C, he, E){
@@ -3581,7 +3616,8 @@ var BLD = (function(){
   /* ===== memo w MBLD: weak swap =====
      W multi krawędzie zapamiętuje się przed rogami, więc parity nie jest jeszcze znane. Śledzimy krawędzie normalnie, a jeśli klocek UF
      trafi się przed klockiem UR (także gdy UF siedzi u siebie), od tego miejsca traktujemy go jak UR, czyli jak w memoswapie UF–UR.
-     Klocek UR jest dzięki temu zawsze w cyklu bufora. Nieparzystą liczbę targetów dopełnia UR; ostatni target UR = nic, RU = flip UR. */
+     Klocek UR jest dzięki temu zawsze w cyklu bufora. Nieparzystą liczbę targetów dopełnia UR; ostatni target UR = nic, RU = flip UR.
+     Bez floatów (decyzja zawodnika na teraz): zawsze z UF i UFR, każdy inny bufor to włamanie. 3BLD liczy floaty po swojemu. */
   function weakHome(st){
     const raw=homeMap(st,'e'); let p='UF', clean=false;
     for(let i=0;i<12;i++){ const x=raw[p], g=GROUP_OF[x]; if(g==='UR'){ clean=true; break; } if(g==='UF') break; p=x; }
@@ -3590,45 +3626,36 @@ var BLD = (function(){
   function analyzeMbld(scramble){
     const base=analyze(scramble); if(!base.ok) return base;
     const st=scrambleStickers(String(scramble).trim()), s=new Solve(st, {track:true}), w=weakHome(st);
-    const hc=homeMap(st,'c'), C=memoType(hc,'c',CORNER_ORDER,true);
-    let E=memoType(w.home,'e',EDGE_ORDER,true);
-    if(E.floats && E.letters.length%2) E=memoType(w.home,'e',['UF'],true);   // dopełnienie UR działa tylko z bufora UF
-    const firstSeg=E.segs[0].letters.length; if(E.segs.length>1 && (E.fb===null || firstSeg<E.fb)) E.fb=firstSeg;   // od floatu też jest wybór
+    const hc=homeMap(st,'c'), C=memoType(hc,'c',['UFR'],true), E=memoType(w.home,'e',['UF'],true);
     let tail='';
     if(E.letters.length%2){ const last=E.letters[E.letters.length-1];
       if(last===SOLVED.UR || last===SOLVED.RU){ E.letters.pop(); tail = last===SOLVED.UR ? 'skip' : 'flip'; } else { E.letters.push(SOLVED.UR); tail='pair'; } }
-    s.findFlips(); s.setEdges(hc, C, w.home, E); s.memoswap_pair='';
+    s.findFlips(); s.setCorners(C); s.setEdges(hc, C, w.home, E); s.memoswap_pair='';
     if(tail==='flip'){ s.flipped_groups.push('UR'); s.flips++; }
     return Object.assign(features(s), {weak: w.clean ? 'clean' : 'swap', tail});
   }
-  /* Sprawdza podane memo naklejka po naklejce, zamiast porównywać je z jednym wzorem: cel włamania i float są dowolne.
+  /* Sprawdza podane memo naklejka po naklejce, zamiast porównywać je z jednym wzorem: cel włamania jest dowolny.
      Strzał = zamiana bufora z targetem. Dopóki w buforze leży obcy klocek, target jest wymuszony; gdy cykl się zamknie, wybiera zawodnik.
      Zwraca {ok:true, tail} albo {ok:false, at: numer litery, want: oczekiwana litera ('' = bez jednej odpowiedzi), why}. */
   function checkMemo(scramble, type, letters){
-    const st=scrambleStickers(String(scramble).trim()), h0 = type==='e' ? weakHome(st).home : homeMap(st,'c'), order = type==='e' ? EDGE_ORDER : CORNER_ORDER;
-    const inHome=(h,g)=>GROUP_OF[h[g]]===g, turned0=new Set(TYPE_GROUPS[type].filter(g=>inHome(h0,g) && h0[g]!==g));
-    const shoot=(h,b,t)=>{ const o=Object.assign({},h), B=cw(b), T=cw(t); B.forEach((k,i)=>{ o[k]=h[T[i]]; o[T[i]]=h[k]; }); return o; };
-    const done=(h,b)=>TYPE_GROUPS[type].every(g=>h[g]===g || (inHome(h,g) && (g===b || g===order[0] || turned0.has(g))));
-    let bad={at:-1};
-    const fail=(at,want,why)=>{ if(at>bad.at) bad={ok:false, at, want:want||'', why}; return null; };
-    const walk=(h,bi,i)=>{
-      const b=order[bi], open=!inHome(h,b), n=letters.length;
-      if(i===n){
-        if(done(h,b)) return {ok:true, tail:''};
-        const x=h[b];   // pominięty ostatni target UR (nic do zrobienia) albo RU (flip zamiast pary)
-        if(type==='e' && open && n%2===0 && bi===0 && GROUP_OF[x]==='UR' && done(shoot(h,b,x),b)) return {ok:true, tail: x==='UR' ? 'skip' : 'flip'};
-        return fail(i, open ? letterOf(x) : '', 'short');
-      }
-      const t=BY_LETTER[type][letters[i]];
+    const st=scrambleStickers(String(scramble).trim()), b = type==='e' ? 'UF' : 'UFR', B=cw(b), n=letters.length;
+    const h=Object.assign({}, type==='e' ? weakHome(st).home : homeMap(st,'c'));
+    const inHome=g=>GROUP_OF[h[g]]===g, turned=new Set(TYPE_GROUPS[type].filter(g=>inHome(g) && h[g]!==g));
+    const shoot=t=>{ const T=cw(t), o=B.map(k=>h[k]); B.forEach((k,i)=>{ h[k]=h[T[i]]; }); T.forEach((k,i)=>{ h[k]=o[i]; }); };
+    const done=()=>TYPE_GROUPS[type].every(g=>h[g]===g || (inHome(g) && (g===b || turned.has(g))));
+    const fail=(at,want,why)=>({ok:false, at, want, why});
+    for(let i=0;i<n;i++){
+      const open=!inHome(b), t=BY_LETTER[type][letters[i]];
       if(!t) return fail(i, open ? letterOf(h[b]) : '', 'letter');
-      if(open) return t===h[b] ? walk(shoot(h,b,t),bi,i+1) : fail(i, letterOf(h[b]), 'target');
-      if(done(h,b)) return type==='e' && t==='UR' && i===n-1 && n%2===0 && bi===0 ? {ok:true, tail:'pair'} : fail(i, '', 'extra');
-      const g=GROUP_OF[t]; let r=null;
-      if(g!==b && h[g]!==g) r=walk(shoot(h,b,t),bi,i+1); else fail(i, '', 'solved');
-      if(!r && i%2===0 && h[b]===b) for(let k=bi+1;k<order.length && !r;k++){ const x=order[k]; if(h[x]===x) continue; if(inHome(h,x)) r=walk(h,k,i); else { if(h[x]===t) r=walk(h,k,i); break; } } // z obróconego bufora można się włamać albo pójść do następnego
-      return r;
-    };
-    return walk(h0,0,0) || bad;
+      if(open){ if(t!==h[b]) return fail(i, letterOf(h[b]), 'target'); }
+      else if(done()) return type==='e' && t==='UR' && i===n-1 && n%2===0 ? {ok:true, tail:'pair'} : fail(i, '', 'extra');
+      else if(GROUP_OF[t]===b || inHome(GROUP_OF[t])) return fail(i, '', 'solved');
+      shoot(t);
+    }
+    if(done()) return {ok:true, tail:''};
+    const x=h[b], open=!inHome(b);   // pominięty ostatni target UR (nic do zrobienia) albo RU (flip zamiast pary)
+    if(type==='e' && open && n%2===0 && GROUP_OF[x]==='UR'){ shoot(x); if(done()) return {ok:true, tail: x==='UR' ? 'skip' : 'flip'}; }
+    return fail(n, open ? letterOf(x) : '', 'short');
   }
 
   /* ===== scrambler: cechy do filtrów (wersja z floatem) + get_buffer_info ===== */
@@ -6326,7 +6353,23 @@ var MB = (function(){
   const isMulti = plan => new Set(plan.blocks.map(b=>b.pal)).size>1;
   const cubeName = (c, multi) => blockName(c,multi) + (c.pal===UNCL ? "-" : "") + c.c;
 
-  return {MAX_CUBES, NONE, UNCL, readXlsx, buildData, importXlsx, summary, palaces, palaceOf, packOf, roomsOf, size, count, blockOf, copy, cubes, normPlan, freeRanges,
+  /** Zdanie z akcji pokoju: obrazy wchodzą kolejno w miejsca P1, O1, P2. Przy mniejszej liczbie obrazów dalsza część akcji odpada,
+      a obrazy bez miejsca w akcji dopisujemy na końcu. Zwraca kawałki [{t}] i [{i}], gdzie i = numer obrazu. */
+  function story(action, n){
+    const SLOT=["P1","O1","P2"], out=[], used=new Set(); let a=text(action);
+    if(!n) return out;
+    const cut=Math.min(...SLOT.slice(n).map(x=>a.search(new RegExp(x+"(?!\\d)"))).filter(p=>p>=0), Infinity);
+    if(cut<Infinity){ // tnij na granicy części zdania, ale nie przed ostatnim obrazem, który ma swoje miejsce
+      const head=a.slice(0,cut), last=Math.max(...SLOT.slice(0,n).map(x=>head.lastIndexOf(x))), ends=[...head.matchAll(/,|\s(?:i|a|oraz)\s/g)].map(m=>m.index).filter(p=>p>last);
+      a = (ends.length ? head.slice(0,ends[ends.length-1]) : head.trim().replace(/\s+(?:we?|ze?|na|do|od|o|u|po|pod|nad|za|przez|przed|używając)$/i,"")).trim().replace(/,$/,"") + (ends.length ? "" : "…");
+    }
+    for(const part of a.split(/(P1|O1|P2)(?!\d)/)){ const i=SLOT.indexOf(part); if(i>=0 && i<n){ out.push({i}); used.add(i); } else if(part) out.push({t:part}); }
+    const rest=Array.from({length:n},(_,i)=>i).filter(i=>!used.has(i));
+    rest.forEach((i,j)=>{ if(j || out.length) out.push({t: j ? ", " : a ? "; dalej: " : ""}); out.push({i}); });
+    return out;
+  }
+
+  return {MAX_CUBES, story, NONE, UNCL, readXlsx, buildData, importXlsx, summary, palaces, palaceOf, packOf, roomsOf, size, count, blockOf, copy, cubes, normPlan, freeRanges,
     addBlock, removeBlock, removePass, setRange, splitBlock, setCount, makePlan, singlePlan, adoptPlan, blockName, rangeName, isMulti, cubeName};
 })();
 
@@ -6733,6 +6776,7 @@ async function importPalace(file){
 }
 const pickPalaceFile = () => { $("palFile").value=""; $("palFile").click(); };
 function renderPalaceInfo(){
+  renderTurns();
   const d=DB.palace; $("palDel").classList.toggle("hidden", !d); $("palLoad").textContent = d ? "Wczytaj plik ponownie" : "Wczytaj plik .xlsx";
   $("palInfo").innerHTML = !d ? `<p class="note">Brak wczytanego pałacu. Próby można układać na samych literach paczek.</p>`
     : `<table class="sttab" style="max-width:640px;margin-top:10px"><thead><tr><th>Pałac</th><th>Paczki</th><th>Kostki</th><th>Lokacje</th><th>Akcje</th></tr></thead><tbody>${MB.summary(d).map(p=>`<tr><th>${esc(p.name)}</th><td>${p.packs}</td><td>${p.cubes}${p.empty?` <span class="muted">(${p.empty} bez lokacji)</span>`:""}</td><td>${p.locs}</td><td>${p.acts}</td></tr>`).join("")}</tbody></table>
@@ -6981,6 +7025,7 @@ function bindPrep(){
   d.addEventListener("cancel", e=>{ if(!$("prPop").classList.contains("hidden")){ e.preventDefault(); prepPopClose(); } });
   d.addEventListener("close", ()=>{ d.innerHTML=""; if(document.activeElement && document.activeElement!==document.body) document.activeElement.blur(); });
   $("palFile").onchange=()=>{ const f=$("palFile").files[0]; if(f) importPalace(f); };
+  $("turnList").addEventListener("input", e=>{ if(e.target.dataset.key) setTurn(e.target.dataset.key, e.target.value); });
   $("palLoad").onclick=pickPalaceFile;
   $("palDel").onclick=()=>{ if(!confirm("Usunąć wczytane pałace i pary z tej przeglądarki? Układy i próby zostaną, a po ponownym wczytaniu pliku lokacje wrócą.")) return; DB.palace=null; saveDB(); renderPalaceInfo(); if(isM(cur())) syncSet(); };
 }
@@ -6994,9 +7039,89 @@ function saveSingle(r){ // jak w 3BLD: próba zapisuje się od razu, a okno po p
   setSingle(sv, true); if(ms && ms.how[0]) sv.g=ms.how[0];
   afterAttempt(sess, sv); if(SET.postDlg) setTimeout(()=>postSolve(sess, sv), 0);
 }
-function placeHtml(sv){ // miejsce w pałacu i jego 3 lokacje
-  const p=sv.pl && MB.normPlan(sv.pl, DB.palace), c=p && MB.cubes(p)[0]; if(!c || c.pal===MB.NONE) return "";
-  return `<div class="prtip" style="min-height:0"><b>${esc(MB.cubeName(c,true))}</b> ${roomsHtml(c.pal,c.pack,c.c)}</div>`;
+/* ---- obrazy: pokoje 1–2 = krawędzie i flipy, pokój 3 = rogi, twisty i parity ----
+   DB.turns = własne obrazy obrotów i czynności na parity, klucze w wewnętrznym schemacie liter: "f:A" flip, "t:s" twist, "p:B" parity, "l:Bs" LTCT.
+   sv.im = {e:"pop…", c:"po…"}: wybór postaci (p) lub obiektu (o) dla kolejnych par z sv.um. */
+const imagesOn = () => !!(DB.palace && Object.keys(DB.palace.pairs||{}).length);
+const KIND = {p:"postać", o:"obiekt"};
+const turnText = k => (DB.turns && DB.turns[k]) || "";
+function setTurn(k, v){ DB.turns=DB.turns||{}; v=v.trim().slice(0,80); if(v) DB.turns[k]=v; else delete DB.turns[k]; saveDB(); }
+const imgOf = (pair, kind) => { const x=((DB.palace||{}).pairs||{})[pair]; return (x && x[kind]) || ""; };
+/** pokoje próby Single: [{n, loc, act, items}]; e/c = pary (null = pominięte), kinds = {e,c}: wybór według numeru pary */
+function imageRooms(sv, e, c, kinds){
+  const f=featSv(sv), g=uf(f); if(!g || !g.ok) return [];
+  const p=sv.pl && MB.normPlan(sv.pl, DB.palace), at=p && MB.cubes(p)[0], locs=(at && MB.roomsOf(DB.palace,at.pal,at.pack,at.c))||[];
+  const inner=schemeMaps(state.scheme, INTERNAL_SCHEME).c, ur=uf({ok:true, edge_pairs:["G"], corner_pairs:[]}).edge_pairs[0];
+  const pairItem=(src,k,raw)=>({src, k, pair: src==="e" && raw.length===1 && k===e.length-1 ? raw+ur : raw});   // samotny ostatni target krawędzi dopełnia UR
+  const turn=(key,label)=>({key, label});
+  const E=e ? [...e.map((x,k)=>pairItem("e",k,x)), ...f.flip_edges.map((l,i)=>turn("f:"+l, `flip ${g.flip_edges[i]}`))] : null, C=c ? [] : null; let lt="";
+  if(c){
+    c.forEach((x,k)=>{ if(k<c.length-1 || x.length>1 && !isLtct(x)) C.push(pairItem("c",k,x));
+      else if(isLtct(x) && x.length===2){ lt=inner(x[1].toUpperCase()).toLowerCase(); C.push(Object.assign(turn(`l:${inner(x[0])}${lt}`, `LTCT ${x}`), {src:"c", k, last:true})); }
+      else C.push(Object.assign(turn("p:"+inner(x.toUpperCase()), `parity ${x.toUpperCase()}`), {src:"c", k, last:true})); });
+    f.twist_corners.forEach((l,i)=>{ if(l!==lt) C.push(turn("t:"+l, `twist ${g.twist_corners[i]}`)); });
+  }
+  if(C) C.sort((a,b)=>!!a.last-!!b.last);   // czynność na parity zamyka historię
+  const room=(n,items)=>({n, loc:(locs[n-1]||{}).l||"", act:(locs[n-1]||{}).a||"", items:items && items.map((it,i)=>{
+    if(it.key) return Object.assign(it, {text:turnText(it.key)});
+    const kind=(kinds[it.src]||{})[it.k] || (i%2 ? "o" : "p"); return Object.assign(it, {kind, text:imgOf(it.pair,kind)}); })});
+  return [room(1,E && E.slice(0,3)), room(2,E && E.slice(3)), room(3,C)];
+}
+function storyHtml(r){ // zdanie pokoju; parity i LTCT to czynność, więc idą na koniec
+  if(!r.items || !r.items.length) return "";
+  const main=r.items.filter(x=>!x.last), end=r.items.filter(x=>x.last);
+  const name=x=>`<span class="im ${x.kind||"t"}">${esc(x.text || x.pair || x.label)}</span>`;
+  return [MB.story(r.act, main.length).map(x=>x.t!=null ? esc(x.t) : x.i===0 ? `<b>${name(main[0])}</b>` : name(main[x.i])).join(""), ...end.map(name)].filter(Boolean).join("; na koniec: ");
+}
+const kindMap = t => Object.fromEntries([...(t||"")].map((x,i)=>[i,x]));
+/** te same pokoje tylko do odczytu (szczegóły próby) */
+function placeHtml(sv){
+  const c=sv.pl && MB.normPlan(sv.pl, DB.palace), at=c && MB.cubes(c)[0], name=at && at.pal!==MB.NONE ? MB.cubeName(at,true) : "";
+  if(!imagesOn()) return name ? `<div class="prtip" style="min-height:0"><b>${esc(name)}</b> ${roomsHtml(at.pal,at.pack,at.c)}</div>` : "";
+  const g=uf(featSv(sv)); if(!g || !g.ok) return "";
+  const um=sv.um || {e:g.edge_pairs.join(" "), c:g.corner_pairs.join(" ")}, im=sv.um && sv.im || {};
+  const rooms=imageRooms(sv, um.e==null?null:parsePairs(um.e), um.c==null?null:parsePairs(um.c,true), {e:kindMap(im.e), c:kindMap(im.c)});
+  return `<div class="small muted" style="margin-top:8px">${name?`Kostka ${esc(name)} · `:""}obrazy według ${sv.um?"Twojego memo":"memo z Analizera"}</div>
+    ${rooms.filter(r=>r.items && r.items.length).map(r=>`<div class="rmst"><div class="prm"><b>Pokój ${r.n}</b>${r.loc?` · ${esc(r.loc)}`:""}</div><div class="rmit">${r.items.map(x=>`<span><code class="pc">${esc(x.pair||x.label)}</code> <span class="im ${x.kind||"t"}">${x.text?esc(x.text):`<span class="muted">brak obrazu</span>`}</span></span>`).join("")}</div><div class="pstory">${storyHtml(r)}</div></div>`).join("")}`;
+}
+/** Dokłada do pól memo nagłówki pokoi, obrazy pod parami, kafelki obrotów i zdania. Pola zostają na miejscu w DOM, układ robi CSS order. */
+function drawImages(box, type, rooms, bad){
+  const P=box.querySelector(".pcells"), items=[...P.querySelectorAll(".pitem")], val=x=>x.querySelector(".pcell").value, n=items.filter(val).length;
+  P.querySelectorAll(".prm,.pstory").forEach(x=>x.remove());
+  const flat=rooms.flatMap(r=>(r.items||[]).map(x=>({x, r}))), roomAt=k=>type==="c" ? 3 : k<3 ? 1 : 2, tail=roomAt(n); let k=0;
+  for(const el of items){
+    const on=!!val(el), at=on ? flat.find(z=>z.x.src===type && z.x.k===k) : null, x=at && at.x, b=el.querySelector(".pimg"), t=el.querySelector(".ptext"), w=el.querySelector(".pwant");
+    el.classList.toggle("tail", !on); el.style.order=roomAt(on?k:n)*100+10+2*(on?k:n);
+    b.classList.toggle("hidden", !!(x && x.key)); t.classList.toggle("hidden", !(x && x.key));
+    if(x && x.key){ if(t.dataset.key!==x.key){ t.dataset.key=x.key; t.value=x.text; } t.placeholder=x.label+": wpisz czynność"; t.title=x.label; }
+    else { b.className="pimg "+(x ? x.kind : ""); b.disabled=!x || !x.pair || x.pair.length<2; b.innerHTML = x && x.pair.length===2 ? `<small>${x.kind.toUpperCase()}</small> ${x.text ? esc(x.text) : `<i>brak w pliku</i>`}` : "&nbsp;";
+      b.title = x && x.pair.length===2 ? `${x.pair}: ${KIND[x.kind]}. Kliknij albo naciśnij ↑ ↓, żeby zmienić na: ${imgOf(x.pair, x.kind==="p"?"o":"p")||"brak w pliku"}` : ""; }
+    const want=bad && on && bad.pair===k ? bad.wantPair : ""; w.textContent = want ? `powinno być ${want}${x && x.kind && imgOf(want,x.kind) ? `: ${imgOf(want,x.kind)}` : ""}` : "";
+    if(on) k++;
+  }
+  // obroty: przebudowa tylko przy zmianie listy, żeby nie tracić fokusu pola tekstowego
+  const turns=flat.filter(z=>z.x.key && !z.x.src), sig=turns.map(z=>z.x.key).join();
+  if(P.dataset.turns!==sig){ P.dataset.turns=sig; P.querySelectorAll(".pturn").forEach(x=>x.remove());
+    P.insertAdjacentHTML("beforeend", turns.map(z=>`<div class="pturn"><span class="ptl">${esc(z.x.label)}</span><input class="ptext" data-key="${esc(z.x.key)}" value="${esc(z.x.text)}" maxlength="80" placeholder="wpisz obraz" autocomplete="off" aria-label="Obraz: ${esc(z.x.label)}"></div>`).join("")); }
+  [...P.querySelectorAll(".pturn")].forEach((el,i)=>{ el.style.order=roomAt(n+i)*100+11+2*(n+i); });
+  for(const r of rooms){ if(!r.items || (!r.items.length && tail!==r.n)) continue;
+    P.insertAdjacentHTML("beforeend", `<div class="prm" style="order:${r.n*100}"><b>Pokój ${r.n}</b>${r.loc?` · ${esc(r.loc)}`:""}</div>${r.items.length?`<div class="pstory" style="order:${r.n*100+99}">${storyHtml(r)}</div>`:""}`); }
+}
+/** para, która powinna stać w miejscu błędu, o ile da się ją jednoznacznie ustalić */
+function wantPair(v, given, ref){
+  if(!v || v.ok || !v.want) return "";
+  if(v.pos===1) return given[v.pair][0]+v.want;
+  const r=ref[v.pair]; return r && r[0]===v.want && given.slice(0,v.pair).join()===ref.slice(0,v.pair).join() ? r : "";
+}
+/* lista własnych obrazów obrotów i parity w ustawieniach */
+function renderTurns(){
+  const box=$("turnList"); if(!box) return;
+  const m=schemeMaps(INTERNAL_SCHEME, state.scheme), L=INTERNAL_SCHEME, e=Object.keys(L.e), out=[];
+  const grid=(t,rows)=>`<div class="sechead" style="margin-top:12px">${t}</div><div class="tngrid">${rows.map(([k,l])=>`<label><span class="ptl">${esc(l)}</span><input class="ptext" data-key="${esc(k)}" value="${esc(turnText(k))}" maxlength="80"></label>`).join("")}</div>`;
+  out.push(grid("Flipy krawędzi", ["UB","UL","UR","DF","DL","DB","DR","FR","FL","BL","BR"].filter(k=>e.includes(k)).map(k=>["f:"+L.e[k], `${m.e(L.e[k])} (${k})`])));
+  out.push(grid("Twisty rogów (mała litera = naklejka, na której leży biały lub żółty)", Object.keys(L.c).filter(k=>!/^[UD]/.test(k) && !/^(?=.*U)(?=.*F)(?=.*R)/.test(k)).map(k=>["t:"+L.c[k].toLowerCase(), `${m.c(L.c[k]).toLowerCase()} (${k})`])));
+  out.push(grid("Parity (ostatni pojedynczy target rogów)", Object.keys(L.c).map(k=>["p:"+L.c[k], m.c(L.c[k])])));
+  box.innerHTML=out.join("");
 }
 /* ---- nowa sesja MBLD: typ i nazwa ---- */
 function kindFolder(kind){ // folder typu sesji; poznajemy go po znaczniku, więc można mu zmienić nazwę
@@ -7161,9 +7286,13 @@ function userMemoHtml(sv, title){
     ${row("Krawędzie",m.e,m.de,m.ce)}${row("Rogi",m.c,m.dc,m.cc)}${m.lt?`<div><span class="lbl"></span><span class="pill">LTCT: ${esc(m.lt)}</span></div>`:""}</div>`;
 }
 /* ---- pola memo: duże okienko = rząd małych pól na pary ---- */
-function pairBoxHtml(id, pairs, skip, ltct){
-  const cells=[...pairs, ""].map((p,i)=>`<input class="pcell${ltct&&i===pairs.length-1&&/[a-z]/.test(p)?" lt":""}" maxlength="2" placeholder="·" value="${esc(p)}" autocomplete="off" spellcheck="false">`).join("");
-  return `<div class="pbox ${skip?"skip":""} ${ltct?"ltbox":""}" id="${id}"${ltct?' data-ltct="1"':""}><div class="pcells">${cells}</div></div>`;
+function cellHtml(p, lt, img){ // img: pole z miejscem na obraz albo czynność pod parą
+  const inp=`<input class="pcell${lt?" lt":""}" maxlength="2" placeholder="·" value="${esc(p)}" autocomplete="off" spellcheck="false">`;
+  return img ? `<div class="pitem">${inp}<button type="button" class="pimg" tabindex="-1"></button><input class="ptext hidden" maxlength="80" autocomplete="off"><small class="pwant"></small></div>` : inp;
+}
+function pairBoxHtml(id, pairs, skip, ltct, img){
+  const cells=[...pairs, ""].map((p,i)=>cellHtml(p, ltct&&i===pairs.length-1&&/[a-z]/.test(p), img)).join("");
+  return `<div class="pbox ${skip?"skip":""} ${ltct?"ltbox":""}" id="${id}"${ltct?' data-ltct="1"':""}${img?' data-img="1"':""}><div class="pcells">${cells}</div></div>`;
 }
 function pairBoxRead(box){
   const v=[...box.querySelectorAll(".pcell")].map(i=>i.value.replace(/[^A-Za-z]/g,"")).filter(Boolean);
@@ -7176,7 +7305,7 @@ function ltctNormalize(box){ // tylko ostatni wypełniony kafelek rogów może m
 }
 function pairBoxBind(box, onChange){
   const cellsOf=()=>[...box.querySelectorAll(".pcell")];
-  const ensureTail=()=>{ const c=cellsOf(); if(c[c.length-1].value){ const n=document.createElement("input"); n.className="pcell"; n.maxLength=2; n.placeholder="·"; n.autocomplete="off"; n.spellcheck=false; box.querySelector(".pcells").appendChild(n); } };
+  const ensureTail=()=>{ const c=cellsOf(); if(c[c.length-1].value) box.querySelector(".pcells").insertAdjacentHTML("beforeend", cellHtml("", false, !!box.dataset.img)); };
   const fill=(start, letters)=>{ let c=cellsOf(), i=c.indexOf(start); for(let k=0;k<letters.length;k+=2){ while(i>=c.length){ ensureTail(); c=cellsOf(); } c[i].value=letters.slice(k,k+2); i++; ensureTail(); c=cellsOf(); } const nx=c[Math.min(i,c.length-1)]; nx.focus(); };
   box.addEventListener("input", e=>{ const t=e.target; if(!t.classList.contains("pcell")) return;
     const lt=!!box.dataset.ltct, v=lt ? t.value.replace(/[^A-Za-z]/g,"") : t.value.toUpperCase().replace(/[^A-Z]/g,"");
@@ -7213,11 +7342,12 @@ function predictHtml(sv, r){
 const fmtNum=(v,d)=>(+v).toFixed(d);
 /* ---- okno po próbie ---- */
 function postSolve(sess, sv, after, forceMemo){
-  const one=isOne(sv), scr=scrOf(sv), d=$("dlgPost"), g=scr?uf(featSv(sv)):null, hasG=!!(g&&g.ok), withMemo=hasG && ((one ? SET.askMemoM : SET.askMemo) || forceMemo);
+  const one=isOne(sv), scr=scrOf(sv), d=$("dlgPost"), g=scr?uf(featSv(sv)):null, hasG=!!(g&&g.ok), img=one && imagesOn(), withMemo=hasG && ((one ? SET.askMemoM : SET.askMemo) || forceMemo);
   const pre = sv.um || (hasG ? {e:g.edge_pairs.join(" "), c:g.corner_pairs.join(" ")} : {e:"",c:""});
   const skipE = sv.um ? sv.um.e==null : !!SET.umSkipE, skipC = sv.um ? sv.um.c==null : !!SET.umSkipC;
   const head=()=>{ const v=val3(sv); return `<div class="pbig ${v===Infinity?"dnf":""}">${v===Infinity?`DNF <span class="muted">(${fmt(sv.t)})</span>`:fmt(v)+(sv.p===2000?"+":"")}</div>
       <div class="psplit">${sv.m!=null?`memo <b>${fmt(sv.m)}</b> · wykonanie <b>${fmt(sv.t-sv.m)}</b>`:`<span class="muted">bez podziału memo / wykonanie</span>`}</div>`; };
+  d.classList.toggle("wide", withMemo && img);
   d.innerHTML = `<div class="dlghead"><div class="small muted">Próba ${sess.solves.indexOf(sv)+1} · ${esc(sess.name)}</div><button data-x title="Zamknij (Esc)">✕</button></div>
     <div class="phead"><div id="pTime"></div><span class="spacer"></span>
       <div class="seg" id="pPen"><button data-p="0" title="Ctrl+1">OK</button>${one?"":`<button data-p="2000" title="Ctrl+2">+2</button>`}<button data-p="-1" title="Ctrl+3">DNF</button></div>
@@ -7225,10 +7355,10 @@ function postSolve(sess, sv, after, forceMemo){
     <div id="pDnf"></div>
     <div class="pscr one">${scr?esc(scr):`<span class="muted">brak scrambla</span>`}</div>
     ${hasG?`<div class="small muted" style="margin-top:4px"><code class="nota">${esc(g.notation)}</code> ${g.algorithms} alg${g.parity?" · parity":""}${g.flip_edges.length?" · flipy "+esc(g.flip_edges.join(" ")):""}${g.twist_corners&&g.twist_corners.length?" · twisty "+esc(g.twist_corners.join(" ")):""}${one?` · ${weakNote(g)}`:""}</div>`:""}
-    ${one?placeHtml(sv):""}
-    ${withMemo?`<div class="sechead" style="margin-top:12px">Twoje memo <span class="muted small" style="text-transform:none;letter-spacing:0">— wpisane jest memo z Analizera; popraw pary, które zapamiętałeś inaczej</span></div>
-      <div class="prow"><span class="lbl">Krawędzie</span>${pairBoxHtml("pE", parsePairs(pre.e), skipE)}<label class="tog small"><input type="checkbox" id="pSkipE" ${skipE?"checked":""}><span>pomiń</span></label></div>
-      <div class="prow"><span class="lbl" title="Mała litera w ostatnim kafelku = LTCT (np. Gb)">Rogi${g.ltct_code?`<br><span class="ltchint">LTCT? ${esc(g.ltct_code)}</span>`:""}</span>${pairBoxHtml("pC", parsePairs(pre.c, true), skipC, true)}<label class="tog small"><input type="checkbox" id="pSkipC" ${skipC?"checked":""}><span>pomiń</span></label></div>
+    ${one&&!(withMemo&&imagesOn())?placeHtml(sv):""}
+    ${withMemo?`<div class="sechead" style="margin-top:12px">Twoje memo <span class="muted small" style="text-transform:none;letter-spacing:0">— wpisane jest memo z Analizera; popraw pary, które zapamiętałeś inaczej${img?`. Klik w obraz lub ↑ ↓ zmienia postać (P) i obiekt (O)`:""}</span></div>
+      <div class="prow"><span class="lbl">Krawędzie</span>${pairBoxHtml("pE", parsePairs(pre.e), skipE, false, img)}<label class="tog small"><input type="checkbox" id="pSkipE" ${skipE?"checked":""}><span>pomiń</span></label></div>
+      <div class="prow"><span class="lbl" title="Mała litera w ostatnim kafelku = LTCT (np. Gb)">Rogi${g.ltct_code?`<br><span class="ltchint">LTCT? ${esc(g.ltct_code)}</span>`:""}</span>${pairBoxHtml("pC", parsePairs(pre.c, true), skipC, true, img)}<label class="tog small"><input type="checkbox" id="pSkipC" ${skipC?"checked":""}><span>pomiń</span></label></div>
       <div id="pPrev"></div>`:""}
     ${one?"":`<div id="pPred"><div class="sechead" style="margin-top:12px">Próba vs model (Analizer)</div><p class="muted small">liczenie…</p></div>`}
     <div class="dlgfoot"><span class="small muted"><kbd>Enter</kbd> zapisz i dalej · <kbd>Esc</kbd> zamknij · <kbd>Ctrl</kbd>+${one?"<kbd>3</kbd> DNF":"<kbd>2</kbd>/<kbd>3</kbd> +2/DNF"}</span><span class="spacer"></span>
@@ -7237,7 +7367,16 @@ function postSolve(sess, sv, after, forceMemo){
   const drawHead=()=>{ q("#pTime").innerHTML=head(); d.querySelectorAll("#pPen button").forEach(b=>b.classList.toggle("on", +b.dataset.p===sv.p)); q("#pDnf").innerHTML = sv.p===-1 ? dnfReasonHtml(sv, true) : ""; };
   const curUm=()=>({e: q("#pSkipE").checked?null:pairBoxRead(q("#pE")).join(" "), c: q("#pSkipC").checked?null:pairBoxRead(q("#pC")).join(" ")});
   const prev=()=>{ if(!withMemo) return; q("#pE").classList.toggle("skip", q("#pSkipE").checked); q("#pC").classList.toggle("skip", q("#pSkipC").checked);
-    q("#pPrev").innerHTML=userMemoHtml({s:sv.s, n:sv.n, um:curUm()}, false); };
+    const now={s:sv.s, n:sv.n, um:curUm()}; q("#pPrev").innerHTML=userMemoHtml(now, false); if(img) drawAll(now); };
+  // obrazy: kinds = ręczny wybór postać/obiekt według numeru pary
+  const kinds={e:kindMap((sv.im||{}).e), c:kindMap((sv.im||{}).c)}; let rooms=[];
+  const drawAll=now=>{ const pe=pairBoxRead(q("#pE")), pC=pairBoxRead(q("#pC")), m=memoCompare(now)||{};
+    rooms=imageRooms(sv, pe, pC, kinds);
+    const bad=(v,a,ref)=>v && !v.ok ? {pair:v.pair, wantPair:wantPair(v,a,ref)} : null;
+    drawImages(q("#pE"), "e", rooms.slice(0,2), bad(m.ve,pe,g.edge_pairs)); drawImages(q("#pC"), "c", rooms.slice(2), bad(m.vc,pC,g.corner_pairs)); };
+  const flipKind=el=>{ const box=el.closest(".pbox"), type=box.id==="pE"?"e":"c", k=[...box.querySelectorAll(".pcell")].filter(x=>x.value).indexOf(el.closest(".pitem").querySelector(".pcell"));
+    const it=rooms.flatMap(r=>r.items||[]).find(x=>x.src===type && x.k===k); if(!it || it.key) return; kinds[type][k]=it.kind==="p"?"o":"p"; prev(); };
+  const kindText=type=>{ const a=[]; for(const r of rooms) for(const x of r.items||[]) if(x.src===type) a[x.k]=x.kind||"p"; return a.join(""); };
   let pred; const drawPred=()=>{ if(pred!==undefined && !closed && !one) q("#pPred").innerHTML=predictHtml(sv, pred); };
   const pen=p=>{ setPen(sv, p); drawHead(); drawPred(); };
   let closed=false;
@@ -7246,7 +7385,8 @@ function postSolve(sess, sv, after, forceMemo){
     if(withMemo && (mode==="ok"||mode==="same")){
       const um = mode==="same" ? {e:g.edge_pairs.join(" "), c:g.corner_pairs.join(" ")} : curUm();
       SET.umSkipE = um.e==null; SET.umSkipC = um.c==null; saveSet();
-      sv.um = (um.e==null && um.c==null) ? null : um; if(!sv.um) delete sv.um; saveDB(); anaMark(); }
+      sv.um = (um.e==null && um.c==null) ? null : um; if(!sv.um) delete sv.um;
+      if(img && sv.um){ if(mode==="same") rooms=imageRooms(sv, g.edge_pairs, g.corner_pairs, kinds); sv.im={e:kindText("e"), c:kindText("c")}; } else delete sv.im; saveDB(); anaMark(); }
     closeDlg(d); if(document.activeElement) document.activeElement.blur(); renderLast(); after && after(); };
   drawHead(); dnfReasonBind(q("#pDnf"), sv, ()=>renderList());
   q("#pPen").onclick=e=>{ const b=e.target.closest("button[data-p]"); if(b) pen(+b.dataset.p); };
@@ -7255,7 +7395,13 @@ function postSolve(sess, sv, after, forceMemo){
   q("[data-x]").onclick=()=>finish("x");
   q("[data-ok]").onclick=()=>finish("ok");
   if(withMemo){ q("[data-same]").onclick=()=>finish("same"); pairBoxBind(q("#pE"), prev); pairBoxBind(q("#pC"), prev);
-    q("#pSkipE").onchange=prev; q("#pSkipC").onchange=prev; prev(); }
+    q("#pSkipE").onchange=prev; q("#pSkipC").onchange=prev; prev();
+    if(img) for(const box of [q("#pE"),q("#pC")]){
+      box.addEventListener("click", e=>{ const b=e.target.closest(".pimg"); if(!b || b.disabled) return; flipKind(b); b.closest(".pitem").querySelector(".pcell").focus(); });
+      box.addEventListener("keydown", e=>{ if((e.key==="ArrowUp"||e.key==="ArrowDown") && e.target.classList.contains("pcell")){ e.preventDefault(); flipKind(e.target); }
+        if(e.key==="Enter" && e.target.classList.contains("ptext")){ e.preventDefault(); e.stopPropagation(); q("[data-ok]").focus(); } });
+      box.addEventListener("input", e=>{ if(!e.target.classList.contains("ptext")) return; setTurn(e.target.dataset.key, e.target.value); prev(); });
+    } }
   d.onkeydown=e=>{
     if(e.key==="Enter"){ e.preventDefault(); finish("ok"); return; }
     if(e.altKey && sv.p===-1 && /^[1-9]$/.test(e.key)){ e.preventDefault(); const r=dnfReasons()[+e.key-1]; const b=r&&q(`#pDnf [data-dr="${r[0]}"]`); if(b) b.click(); return; }
@@ -7940,6 +8086,7 @@ function importOwn(d){
   autoFile(fresh); // kopia sprzed folderów
   if(Array.isArray(d.pins)) for(const id of d.pins) if(!DB.pins.includes(id) && DB.sessions.some(s=>s.id===id)) DB.pins.push(id);
   if(d.palace && Array.isArray(d.palace.palaces) && (!DB.palace || d.palace.at>DB.palace.at)) DB.palace=d.palace;
+  if(d.turns && typeof d.turns==="object") DB.turns=Object.assign({}, d.turns, DB.turns);
   for(const l of Array.isArray(d.layouts)?d.layouts:[]) if(l && !DB.layouts.some(x=>x.id===l.id)) DB.layouts.push(l);
   normMbld();
   return rep;
@@ -7989,7 +8136,7 @@ function exportCs(sessions){
   out.properties = {sessionData: JSON.stringify(meta)};
   return JSON.stringify(out);
 }
-const exportOwn = sessions => JSON.stringify({app:"bld-timer", v:1, exported:Date.now(), sessions, folders:DB.folders, pins:DB.pins, layouts:DB.layouts, palace:DB.palace});
+const exportOwn = sessions => JSON.stringify({app:"bld-timer", v:1, exported:Date.now(), sessions, folders:DB.folders, pins:DB.pins, layouts:DB.layouts, palace:DB.palace, turns:DB.turns});
 
 /* ===================== analiza: integracja z analizatorem ===================== */
 let VIEW="timer", ANATAB="3bld", anaDataDirty=true;
