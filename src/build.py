@@ -140,6 +140,7 @@ rep = {
   "/*@@BUILDER@@*/": rd("builder.js"),
   "/*@@WORKER@@*/": rd("worker.js"),
   "/*@@ANA_JS@@*/": ana_js,
+  "/*@@MBLD@@*/": rd("mbld.js"),
   "/*@@APP_JS@@*/": rd("app.js"),
 }
 for k, v in rep.items():

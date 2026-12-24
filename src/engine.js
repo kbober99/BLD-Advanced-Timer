@@ -190,15 +190,21 @@ var BLD = (function(){
       this.corner_breaks=0; this.edge_breaks=0; this.corner_floats=0; this.edge_floats=0; this.parity=0;
       const hc = homeMap(this.scrambled, 'c');
       const C = memoType(hc, 'c', CORNER_ORDER, this.track);
+      this.setCorners(C);
+      let he = homeMap(this.scrambled, 'e');
+      this.memoswap_pair = '';
+      if(this.parity){ const p = swapPartner(this.parity_buffer); if(p){ he = swapHome(he, 'UF', p); this.memoswap_pair = 'UF-'+p; } }
+      this.setEdges(hc, C, he, memoType(he, 'e', EDGE_ORDER, this.track));
+    }
+    setCorners(C){
       this.memorized_corners = C.letters; this.corner_breaks=C.breaks; this.corner_floats=C.floats; this._fb_c=C.fb;
       this.corner_segments=C.segs; this.corner_used=C.used;
       this.corner_floated = C.floats>0; this.corner_float_buffers = C.segs.slice(1).filter(s=>!s.solved||s.letters.length).map(s=>s.buffer);
       this.parity = C.letters.length%2 ? 1 : 0;
       this.parity_buffer = this.parity ? C.segs[C.segs.length-1].buffer : '';
-      let he = homeMap(this.scrambled, 'e');
-      this.memoswap_pair = '';
-      if(this.parity){ const p = swapPartner(this.parity_buffer); if(p){ he = swapHome(he, 'UF', p); this.memoswap_pair = 'UF-'+p; } }
-      const E = memoType(he, 'e', EDGE_ORDER, this.track);
+    }
+    /** zapisuje memo krawędzi oraz listy ułożonych i obróconych w miejscu */
+    setEdges(hc, C, he, E){
       this.memorized_edges = E.letters; this.edge_breaks=E.breaks; this.edge_floats=E.floats; this._fb_e=E.fb;
       this.edge_segments=E.segs; this.edge_used=E.used;
       this.edge_floated = E.floats>0; this.edge_float_buffers = E.segs.slice(1).filter(s=>!s.solved||s.letters.length).map(s=>s.buffer);
@@ -282,6 +288,51 @@ var BLD = (function(){
   }
   function analyzeStickers(st){
     try{ return features(new Solve(st, {track:true})); } catch(e){ return {ok:false, error:e.message}; }
+  }
+
+  /* ===== memo w MBLD: weak swap =====
+     W multi krawędzie zapamiętuje się przed rogami, więc parity nie jest jeszcze znane. Śledzimy krawędzie normalnie, a jeśli klocek UF
+     trafi się przed klockiem UR (także gdy UF siedzi u siebie), od tego miejsca traktujemy go jak UR, czyli jak w memoswapie UF–UR.
+     Klocek UR jest dzięki temu zawsze w cyklu bufora. Nieparzystą liczbę targetów dopełnia UR; ostatni target UR = nic, RU = flip UR.
+     Bez floatów (decyzja zawodnika na teraz): zawsze z UF i UFR, każdy inny bufor to włamanie. 3BLD liczy floaty po swojemu. */
+  function weakHome(st){
+    const raw=homeMap(st,'e'); let p='UF', clean=false;
+    for(let i=0;i<12;i++){ const x=raw[p], g=GROUP_OF[x]; if(g==='UR'){ clean=true; break; } if(g==='UF') break; p=x; }
+    return {home: clean ? raw : swapHome(raw,'UF','UR'), clean};
+  }
+  function analyzeMbld(scramble){
+    const base=analyze(scramble); if(!base.ok) return base;
+    const st=scrambleStickers(String(scramble).trim()), s=new Solve(st, {track:true}), w=weakHome(st);
+    const hc=homeMap(st,'c'), C=memoType(hc,'c',['UFR'],true), E=memoType(w.home,'e',['UF'],true);
+    let tail='';
+    if(E.letters.length%2){ const last=E.letters[E.letters.length-1];
+      if(last===SOLVED.UR || last===SOLVED.RU){ E.letters.pop(); tail = last===SOLVED.UR ? 'skip' : 'flip'; } else { E.letters.push(SOLVED.UR); tail='pair'; } }
+    s.findFlips(); s.setCorners(C); s.setEdges(hc, C, w.home, E); s.memoswap_pair='';
+    if(tail==='flip'){ s.flipped_groups.push('UR'); s.flips++; }
+    return Object.assign(features(s), {weak: w.clean ? 'clean' : 'swap', tail});
+  }
+  /* Sprawdza podane memo naklejka po naklejce, zamiast porównywać je z jednym wzorem: cel włamania jest dowolny.
+     Strzał = zamiana bufora z targetem. Dopóki w buforze leży obcy klocek, target jest wymuszony; gdy cykl się zamknie, wybiera zawodnik.
+     Zwraca {ok:true, tail} albo {ok:false, at: numer litery, want: oczekiwana litera ('' = bez jednej odpowiedzi), why}. */
+  function checkMemo(scramble, type, letters){
+    const st=scrambleStickers(String(scramble).trim()), b = type==='e' ? 'UF' : 'UFR', B=cw(b), n=letters.length;
+    const h=Object.assign({}, type==='e' ? weakHome(st).home : homeMap(st,'c'));
+    const inHome=g=>GROUP_OF[h[g]]===g, turned=new Set(TYPE_GROUPS[type].filter(g=>inHome(g) && h[g]!==g));
+    const shoot=t=>{ const T=cw(t), o=B.map(k=>h[k]); B.forEach((k,i)=>{ h[k]=h[T[i]]; }); T.forEach((k,i)=>{ h[k]=o[i]; }); };
+    const done=()=>TYPE_GROUPS[type].every(g=>h[g]===g || (inHome(g) && (g===b || turned.has(g))));
+    const fail=(at,want,why)=>({ok:false, at, want, why});
+    for(let i=0;i<n;i++){
+      const open=!inHome(b), t=BY_LETTER[type][letters[i]];
+      if(!t) return fail(i, open ? letterOf(h[b]) : '', 'letter');
+      if(open){ if(t!==h[b]) return fail(i, letterOf(h[b]), 'target'); }
+      else if(done()) return type==='e' && t==='UR' && i===n-1 && n%2===0 ? {ok:true, tail:'pair'} : fail(i, '', 'extra');
+      else if(GROUP_OF[t]===b || inHome(GROUP_OF[t])) return fail(i, '', 'solved');
+      shoot(t);
+    }
+    if(done()) return {ok:true, tail:''};
+    const x=h[b], open=!inHome(b);   // pominięty ostatni target UR (nic do zrobienia) albo RU (flip zamiast pary)
+    if(type==='e' && open && n%2===0 && GROUP_OF[x]==='UR'){ shoot(x); if(done()) return {ok:true, tail: x==='UR' ? 'skip' : 'flip'}; }
+    return fail(n, open ? letterOf(x) : '', 'short');
   }
 
   /* ===== scrambler: cechy do filtrów (wersja z floatem) + get_buffer_info ===== */
@@ -397,6 +448,7 @@ var BLD = (function(){
   /** krawędź, z którą UF zamienia się w memoswapie przy parity z danego bufora rogów ('' = bez memoswapu) */
   function swapPartner(parityBuffer){ const p=(OPTS.swap||{})[parityBuffer]; return p && GROUPS[p] && p!=='UF' ? p : ''; }
   return {SOLVED, KEYS, GROUPS, scrambleStickers, Solve, analyze, analyzeStickers, stickersFromFacelets, features,
+    analyzeMbld, checkMemo,
     scramblerFeatures, scramblerMatch, featuresMatch, matchF, algsPart, algCounts, memoType, inPlace, faceletsFromHome, stickersFromHome, swapPartner, swapHome, cw, GROUP_OF, BY_LETTER, CORNER_ORDER, EDGE_ORDER, bufferInfo, segInfo, setOptions, specActive, randomMoveScramble, MOVE_RE};
 })();
 if(typeof module!=='undefined') module.exports = BLD;
