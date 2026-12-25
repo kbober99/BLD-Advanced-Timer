@@ -12,6 +12,7 @@ Całość działa offline jako jeden plik `index.html`. Dane zapisują się tylk
 - MBLD: wynik (np. 8/10) podajesz po zatrzymaniu czasu, punkty liczone są według zasad WCA.
 - Typy sesji MBLD: Single, Paczka i Duża próba, każdy z własnym folderem.
 - Ekran przed próbą MBLD: liczba kostek, wybór paczek lub ich części, przeciągana kolejność memo (z powtórkami) i układania, układy pod własną nazwą.
+- Międzyczasy MBLD: na ekranie przed próbą wstawiasz znaczniki w miejscach, w których naciśniesz spację. W trakcie próby timer pokazuje obecny i następny etap, a po niej tabelę czasów etapów. Backspace cofa przypadkową spację.
 - Panel „Pokaż scramble”: każdy scramble w osobnej linii, podpisany miejscem w pałacu, z siatką i opcjonalnie z filtrem ze Scramblera.
 - Okno po próbie Single: sprawdzenie Twojego memo litera po literze według zasad MBLD (krawędzie przed rogami, weak swap, bez floatów), powód DNF, obrazy (postać lub obiekt) pod parami z podziałem na pokoje, własne obrazy flipów i twistów, czynności na parity oraz zdania z akcji lokacji.
 - Pałace pamięci i pary liter wczytywane z pliku .xlsx. Dane zostają w przeglądarce i w pełnej kopii .json.
