@@ -525,6 +525,12 @@ dialog.dlgpost{width:min(760px,calc(100vw - 32px))}
 .dnfr.todo{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 8%,transparent)}
 .dnfr .seg button{font-size:12px;padding:5px 10px}
 .dnfr .seg button.on{background:var(--bad);color:#fff}
+/* zapomniane obrazy (Single) */
+.forgbox{margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
+.fgroom{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px} .fgroom>span{flex:none;width:58px}
+.fgim{font-size:12.5px;padding:4px 9px;text-align:left} .fgim code{font:700 12.5px var(--mono)}
+.fgim.on{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 20%,transparent);box-shadow:inset 0 0 0 1px var(--bad)}
+.pitem.forg,.pturn.forg{outline:2px solid var(--bad);outline-offset:3px;border-radius:6px}
 
 /* runda 5: podsumowanie, siatka, histogram, LTCT, wybór sesji treningu */
 .tsum{padding:6px 10px;border-top:1px solid var(--line)}
@@ -7159,7 +7165,7 @@ function bindPrep(){
   $("palDel").onclick=()=>{ if(!confirm("Usunąć wczytane pałace i pary z tej przeglądarki? Układy i próby zostaną, a po ponownym wczytaniu pliku lokacje wrócą.")) return; DB.palace=null; saveDB(); renderPalaceInfo(); if(isM(cur())) syncSet(); };
 }
 /* ---- wynik single: jedna kostka ułożona albo nie ---- */
-function setSingle(sv, ok){ if(ok){ delete sv.dr; delete sv.drt; delete sv.drl; } sv.n=1; sv.ok=ok?1:0; sv.p=ok?0:-1; sv.fail=ok?[]:[0]; }
+function setSingle(sv, ok){ if(ok){ delete sv.dr; delete sv.drt; delete sv.drl; delete sv.fg; } sv.n=1; sv.ok=ok?1:0; sv.p=ok?0:-1; sv.fail=ok?[]:[0]; }
 function afterAttempt(sess, sv){
   sess.solves.push(sv); TM.lastSolveId=sv.id; anaMark(); setTimerState("idle"); newMbldSet(); renderSide(); renderLast(); renderTimerIdle(); timerEl().textContent=fmt(sv.t); saveDB();
 }
@@ -7380,20 +7386,47 @@ const firstDiff = (a,b) => { const n=Math.max(a.length,b.length); for(let i=0;i<
 const DNF_BASE=[["forg","Zapomniana"],["alg","Alg"],["audio","Audio"]];
 const dnfReasons=()=>[...DNF_BASE, ...(SET.dnfCustom||[]).map(c=>[c.k,c.l]), ["other","Inne"]];
 const dnfLabel=sv=>{ if(!sv.dr) return ""; const r=dnfReasons().find(x=>x[0]===sv.dr); return sv.dr==="other" ? (sv.drt||"Inne") : r ? r[1] : (sv.drl||"(usunięta kategoria)"); };
-function dnfReasonHtml(sv, hint){
-  return `<div class="dnfr ${sv.dr?"":"todo"}"><span class="small">${sv.dr?"Powód DNF:":"Co poszło nie tak? Wybierz powód DNF:"}</span>
+function dnfReasonHtml(sv, hint){ // przy próbie Single pasek widać też przed oznaczeniem DNF-a, a wybór powodu od razu go ustawia
+  const dnf=sv.p===-1;
+  return `<div class="dnfr ${sv.dr||!dnf?"":"todo"}"><span class="small">${sv.dr?"Powód DNF:":dnf?"Co poszło nie tak? Wybierz powód DNF:":"Nieułożona? Wybierz powód DNF:"}</span>
     <span class="seg">${dnfReasons().map(([k,l],i)=>`<button data-dr="${k}" class="${sv.dr===k?"on":""}"${hint&&i<9?` title="Alt+${i+1}"`:""}>${esc(l)}</button>`).join("")}${sv.dr&&!dnfReasons().some(x=>x[0]===sv.dr)?`<button class="on" disabled>${esc(dnfLabel(sv))}</button>`:""}</span>
     ${sv.dr==="other"?`<input type="text" id="drTxt" placeholder="opisz (opcjonalnie)" value="${esc(sv.drt||"")}" style="flex:1;min-width:120px">`:""}</div>`;
 }
 function dnfReasonBind(box, sv, onChange){
   if(box._dr){ box.removeEventListener("click", box._dr[0]); box.removeEventListener("change", box._dr[1]); }
   const onClick = e=>{ const b=e.target.closest("button[data-dr]"); if(!b) return;
-    sv.dr = sv.dr===b.dataset.dr ? undefined : b.dataset.dr; if(!sv.dr) delete sv.dr; if(sv.dr!=="other") delete sv.drt;
+    if(sv.p!==-1) setPen(sv, -1);
+    sv.dr = sv.dr===b.dataset.dr ? undefined : b.dataset.dr; if(!sv.dr) delete sv.dr; if(sv.dr!=="other") delete sv.drt; if(sv.dr!=="forg") delete sv.fg;
     const cr=(SET.dnfCustom||[]).find(c=>c.k===sv.dr); if(cr) sv.drl=cr.l; else delete sv.drl;
     saveDB(); anaMark(); const w=b.closest(".dnfr"); const tmp=document.createElement("div"); tmp.innerHTML=dnfReasonHtml(sv, true); w.replaceWith(tmp.firstElementChild); onChange && onChange();
+    const on=box.querySelector(`button[data-dr="${b.dataset.dr}"]`); if(on) on.focus();
     if(sv.dr==="other"){ const t=box.querySelector("#drTxt"); if(t) t.focus(); } };
   const onCh = e=>{ if(e.target.id==="drTxt"){ sv.drt=e.target.value.trim(); if(!sv.drt) delete sv.drt; saveDB(); onChange && onChange(); } };
   box.addEventListener("click", onClick); box.addEventListener("change", onCh); box._dr=[onClick, onCh];
+}
+/* ---- zapomniane obrazy (Single) ----
+   sv.fg = lista oznaczonych obrazów: "e0", "c2" to numer pary w memo krawędzi lub rogów, a "f:A", "t:s" to flip i twist (klucze jak w DB.turns). */
+const forgId = x => x.src ? x.src+x.k : x.key;
+/** pokoje do oznaczania; część memo, której nie podano, bierzemy z Analizera */
+function forgRooms(sv, um, kinds){
+  const g=uf(featSv(sv)); if(!g || !g.ok) return []; um=um||{}; const im=sv.im||{};
+  return imageRooms(sv, um.e==null?g.edge_pairs:parsePairs(um.e), um.c==null?g.corner_pairs:parsePairs(um.c,true), kinds||{e:kindMap(im.e), c:kindMap(im.c)}).filter(r=>r.items && r.items.length);
+}
+function forgHtml(sv, rooms){
+  if(sv.p!==-1 || sv.dr!=="forg" || !rooms.length) return "";
+  const on=new Set(sv.fg||[]);
+  return `<div class="forgbox"><div class="small">Który obraz wypadł z głowy? <span class="muted">Możesz zaznaczyć kilka albo żadnego, jeśli nie wiesz.</span></div>
+    ${rooms.map(r=>`<div class="fgroom"><span class="small muted">Pokój ${r.n}</span>${r.items.map(x=>{ const id=forgId(x), sel=on.has(id); return `<button type="button" class="fgim ${sel?"on":""}" data-fg="${esc(id)}" aria-pressed="${sel}"><code>${esc(x.pair||x.label)}</code>${x.text?` ${esc(x.text)}`:""}</button>`; }).join("")}</div>`).join("")}</div>`;
+}
+function forgToggle(sv, id){ const a=new Set(sv.fg||[]); a.has(id)?a.delete(id):a.add(id); if(a.size) sv.fg=[...a]; else delete sv.fg; saveDB(); }
+/** usuwa oznaczenia obrazów, których nie ma już w zapisanym memo */
+function forgPrune(sv){ if(!sv.fg) return; const ids=new Set(forgRooms(sv, sv.um).flatMap(r=>r.items.map(forgId))); sv.fg=sv.fg.filter(x=>ids.has(x)); if(!sv.fg.length) delete sv.fg; }
+/** rysuje wybór w polu box i podpina kliknięcia; roomsOf() zwraca aktualne pokoje */
+function forgDraw(box, sv, roomsOf, onChange){
+  const draw=()=>{ box.innerHTML=forgHtml(sv, sv.dr==="forg" ? roomsOf() : []); };
+  box.onclick=e=>{ const b=e.target.closest("[data-fg]"); if(!b) return; const id=b.dataset.fg; forgToggle(sv, id); draw();
+    const n=[...box.querySelectorAll("[data-fg]")].find(x=>x.dataset.fg===id); if(n) n.focus(); onChange && onChange(); };
+  draw();
 }
 function memoCompare(sv){
   if(!sv.um || (sv.um.e==null && sv.um.c==null)) return null;
@@ -7504,7 +7537,7 @@ function postSolve(sess, sv, after, forceMemo){
     <div class="phead"><div id="pTime"></div><span class="spacer"></span>
       <div class="seg" id="pPen"><button data-p="0" title="Ctrl+1">OK</button>${one?"":`<button data-p="2000" title="Ctrl+2">+2</button>`}<button data-p="-1" title="Ctrl+3">DNF</button></div>
       <button data-del class="danger" title="Usuń tę próbę">Usuń próbę</button></div>
-    <div id="pDnf"></div>
+    <div id="pDnf"></div>${one?`<div id="pForg"></div>`:""}
     <div class="pscr one">${scr?esc(scr):`<span class="muted">brak scrambla</span>`}</div>
     ${hasG?`<div class="small muted" style="margin-top:4px"><code class="nota">${esc(g.notation)}</code> ${g.algorithms} alg${g.parity?" · parity":""}${g.flip_edges.length?" · flipy "+esc(g.flip_edges.join(" ")):""}${g.twist_corners&&g.twist_corners.length?" · twisty "+esc(g.twist_corners.join(" ")):""}${one?` · ${weakNote(g)}`:""}</div>`:""}
     ${one&&!(withMemo&&imagesOn())?placeHtml(sv):""}
@@ -7516,10 +7549,16 @@ function postSolve(sess, sv, after, forceMemo){
     <div class="dlgfoot"><span class="small muted"><kbd>Enter</kbd> zapisz i dalej · <kbd>Esc</kbd> zamknij · <kbd>Ctrl</kbd>+${one?"<kbd>3</kbd> DNF":"<kbd>2</kbd>/<kbd>3</kbd> +2/DNF"}</span><span class="spacer"></span>
       ${withMemo?`<button data-same>Tak jak analizer</button>`:""}<button data-ok class="primary">OK (Enter)</button></div>`;
   const q=s=>d.querySelector(s);
-  const drawHead=()=>{ q("#pTime").innerHTML=head(); d.querySelectorAll("#pPen button").forEach(b=>b.classList.toggle("on", +b.dataset.p===sv.p)); q("#pDnf").innerHTML = sv.p===-1 ? dnfReasonHtml(sv, true) : ""; };
+  const drawPen=()=>d.querySelectorAll("#pPen button").forEach(b=>b.classList.toggle("on", +b.dataset.p===sv.p));
+  // zapomniane obrazy: wybór pod powodem DNF i oznaczenie tych samych kafelków w memo
+  const markForg=()=>{ if(!img || !withMemo) return; const on=new Set(sv.p===-1 && sv.dr==="forg" && sv.fg || []);
+    for(const [id,t] of [["#pE","e"],["#pC","c"]]){ let k=0; q(id).querySelectorAll(".pitem").forEach(el=>el.classList.toggle("forg", !!el.querySelector(".pcell").value && on.has(t+k++)));
+      q(id).querySelectorAll(".pturn").forEach(el=>el.classList.toggle("forg", on.has(el.querySelector(".ptext").dataset.key))); } };
+  const drawForg=()=>{ if(!one) return; forgDraw(q("#pForg"), sv, ()=>forgRooms(sv, withMemo ? curUm() : sv.um, withMemo ? kinds : null), markForg); markForg(); };
+  const drawHead=()=>{ q("#pTime").innerHTML=head(); drawPen(); q("#pDnf").innerHTML = sv.p===-1 || one ? dnfReasonHtml(sv, true) : ""; drawForg(); };
   const curUm=()=>({e: q("#pSkipE").checked?null:pairBoxRead(q("#pE")).join(" "), c: q("#pSkipC").checked?null:pairBoxRead(q("#pC")).join(" ")});
   const prev=()=>{ if(!withMemo) return; q("#pE").classList.toggle("skip", q("#pSkipE").checked); q("#pC").classList.toggle("skip", q("#pSkipC").checked);
-    const now={s:sv.s, n:sv.n, um:curUm()}; q("#pPrev").innerHTML=userMemoHtml(now, false); if(img) drawAll(now); };
+    const now={s:sv.s, n:sv.n, um:curUm()}; q("#pPrev").innerHTML=userMemoHtml(now, false); if(img) drawAll(now); drawForg(); };
   // obrazy: kinds = ręczny wybór postać/obiekt według numeru pary
   const kinds={e:kindMap((sv.im||{}).e), c:kindMap((sv.im||{}).c)}; let rooms=[];
   const drawAll=now=>{ const pe=pairBoxRead(q("#pE")), pC=pairBoxRead(q("#pC")), m=memoCompare(now)||{};
@@ -7530,7 +7569,7 @@ function postSolve(sess, sv, after, forceMemo){
     const it=rooms.flatMap(r=>r.items||[]).find(x=>x.src===type && x.k===k); if(!it || it.key) return; kinds[type][k]=it.kind==="p"?"o":"p"; prev(); };
   const kindText=type=>{ const a=[]; for(const r of rooms) for(const x of r.items||[]) if(x.src===type) a[x.k]=x.kind||"p"; return a.join(""); };
   let pred; const drawPred=()=>{ if(pred!==undefined && !closed && !one) q("#pPred").innerHTML=predictHtml(sv, pred); };
-  const pen=p=>{ setPen(sv, p); drawHead(); drawPred(); };
+  const pen=p=>{ setPen(sv, p); drawHead(); drawPred(); if(!d.contains(document.activeElement)) q("[data-ok]").focus(); };   // bez fokusu w oknie skróty przestają działać
   let closed=false;
   const finish=(mode)=>{ if(closed) return; closed=true;
     const dt=q("#drTxt"); if(dt && sv.dr==="other"){ sv.drt=dt.value.trim(); if(!sv.drt) delete sv.drt; saveDB(); renderList(); }
@@ -7539,8 +7578,9 @@ function postSolve(sess, sv, after, forceMemo){
       SET.umSkipE = um.e==null; SET.umSkipC = um.c==null; saveSet();
       sv.um = (um.e==null && um.c==null) ? null : um; if(!sv.um) delete sv.um;
       if(img && sv.um){ if(mode==="same") rooms=imageRooms(sv, g.edge_pairs, g.corner_pairs, kinds); sv.im={e:kindText("e"), c:kindText("c")}; } else delete sv.im; saveDB(); anaMark(); }
+    if(sv.fg){ forgPrune(sv); saveDB(); }
     closeDlg(d); if(document.activeElement) document.activeElement.blur(); renderLast(); after && after(); };
-  drawHead(); dnfReasonBind(q("#pDnf"), sv, ()=>renderList());
+  drawHead(); dnfReasonBind(q("#pDnf"), sv, ()=>{ renderList(); if(one){ q("#pTime").innerHTML=head(); drawPen(); drawForg(); } });
   q("#pPen").onclick=e=>{ const b=e.target.closest("button[data-p]"); if(b) pen(+b.dataset.p); };
   q("[data-del]").onclick=()=>{ if(!confirm("Usunąć tę próbę?")) return; closed=true; closeDlg(d); delSolve(sess, sv, false);
     if(TM.st==="idle"||TM.st==="stopped"){ timerEl().textContent=fmt(0); $("timerSub").textContent="próba usunięta"; } after && after(); };
@@ -7556,9 +7596,9 @@ function postSolve(sess, sv, after, forceMemo){
     } }
   d.onkeydown=e=>{
     if(e.key==="Enter"){ e.preventDefault(); finish("ok"); return; }
-    if(e.altKey && sv.p===-1 && /^[1-9]$/.test(e.key)){ e.preventDefault(); const r=dnfReasons()[+e.key-1]; const b=r&&q(`#pDnf [data-dr="${r[0]}"]`); if(b) b.click(); return; }
+    if(e.altKey && (one || sv.p===-1) && /^[1-9]$/.test(e.key)){ e.preventDefault(); const r=dnfReasons()[+e.key-1]; const b=r&&q(`#pDnf [data-dr="${r[0]}"]`); if(b) b.click(); return; }
     if(e.ctrlKey && !e.altKey && ["1","2","3"].includes(e.key)){ e.preventDefault(); if(!one || e.key!=="2") pen({"1":0,"2":2000,"3":-1}[e.key]); return; }
-    if(e.code==="Space" && e.target.tagName!=="INPUT") e.preventDefault(); };
+    if(e.code==="Space" && e.target.tagName!=="INPUT" && !e.target.closest("[data-fg]")) e.preventDefault(); };
   d.oncancel=e=>{ e.preventDefault(); finish("x"); };
   openDlg(d); d.querySelectorAll(".one").forEach(fitLine);
   setTimeout(()=>{ if(withMemo){ const box=q(q("#pSkipE").checked?"#pC":"#pE"); const c=[...box.querySelectorAll(".pcell")]; const t=c[c.length-1]; if(!q("#pSkipE").checked||!q("#pSkipC").checked){ t.focus(); } else q("[data-ok]").focus(); } else q("[data-ok]").focus();
@@ -8045,7 +8085,7 @@ function openSolve(sess, sv){
           <label class="ctl">Czas <input type="text" id="sdT" value="${esc(fmt(sv.t))}" style="width:110px"></label>
           <label class="small muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="sdDnf" ${sv.p===-1 || (one && r.dnf)?"checked":""}> DNF</label>
         </div>
-        ${one && sv.p===-1 ? dnfReasonHtml(sv) : ""}
+        ${one && sv.p===-1 ? dnfReasonHtml(sv)+`<div id="sdForg"></div>` : ""}
         ${(sv.s||[]).length?`<p class="note">Kliknij scramble, żeby oznaczyć kostkę jako nieułożoną (do analizy MBLD).</p>${scrListHtml(sv.s, sv.fail, true, null, solveNames(sv), one ? ()=>featSv(sv) : null)}${one ? placeHtml(sv)+userMemoHtml(sv)+`<div class="row" style="margin-top:6px"><button class="linkbtn" data-um>${sv.um?"Popraw moje memo":"Podaj moje memo"}</button></div>` : ""}`:`<p class="note">Brak zapisanych scrambli tego podejścia.</p>`}`;
     } else {
       const v=val3(sv);
@@ -8064,7 +8104,9 @@ function openSolve(sess, sv){
       <div class="row" style="margin-top:10px"><input type="text" id="sdC" placeholder="komentarz" value="${esc(sv.c||"")}" style="flex:1"></div>
       <div class="dlgfoot"><button data-del class="danger">Usuń</button>${!M&&sv.s?`<button data-ana>Analizuj w analizatorze</button>`:""}<span class="spacer"></span><button data-save class="primary">Zapisz</button></div>`;
     d.querySelector("[data-x]").onclick=()=>closeDlg(d);
-    if(!M || one) dnfReasonBind(d, sv, ()=>renderList());
+    const drawForg=()=>{ const b=d.querySelector("#sdForg"); if(b) forgDraw(b, sv, ()=>forgRooms(sv, sv.um)); };
+    if(!M || one) dnfReasonBind(d, sv, ()=>{ renderList(); drawForg(); });
+    drawForg();
     d.querySelectorAll(".one").forEach(fitLine);
     d.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>{ sv.p=+b.dataset.p; saveDB(); anaMark(); renderSide(); renderLast(); draw(); });
     if(M) d.querySelectorAll(".scrlist li").forEach((li,i)=>{ li.style.cursor="pointer"; li.onclick=()=>{ const f=new Set(sv.fail||[]); f.has(i)?f.delete(i):f.add(i); sv.fail=[...f].sort((a,b)=>a-b); sv.ok=(sv.n||sv.s.length)-sv.fail.length; if(one) setSingle(sv, sv.ok===1); saveDB(); anaMark(); renderSide(); renderLast(); draw(); }; });
