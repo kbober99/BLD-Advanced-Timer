@@ -14,7 +14,7 @@ Całość działa offline jako jeden plik `index.html`. Dane zapisują się tylk
 - Ekran przed próbą MBLD: liczba kostek, wybór paczek lub ich części, przeciągana kolejność memo (z powtórkami) i układania, układy pod własną nazwą.
 - Międzyczasy MBLD: na ekranie przed próbą wstawiasz znaczniki w miejscach, w których naciśniesz spację. W trakcie próby timer pokazuje obecny i następny etap, a po niej tabelę czasów etapów. Backspace cofa przypadkową spację.
 - Panel „Pokaż scramble”: każdy scramble w osobnej linii, podpisany miejscem w pałacu, z siatką i opcjonalnie z filtrem ze Scramblera.
-- Okno po próbie Single: sprawdzenie Twojego memo litera po literze według zasad MBLD (krawędzie przed rogami, weak swap, bez floatów), powód DNF, obrazy (postać lub obiekt) pod parami z podziałem na pokoje, własne obrazy flipów i twistów, czynności na parity oraz zdania z akcji lokacji.
+- Okno po próbie Single: sprawdzenie Twojego memo litera po literze według zasad MBLD (krawędzie przed rogami, weak swap, bez floatów), powód DNF z zaznaczaniem zapomnianych obrazów, obrazy (postać lub obiekt) pod parami z podziałem na pokoje, własne obrazy flipów i twistów, czynności na parity oraz zdania z akcji lokacji.
 - Pałace pamięci i pary liter wczytywane z pliku .xlsx. Dane zostają w przeglądarce i w pełnej kopii .json.
 - Scrambler z filtrami (liczba algów w wariancie podstawowym lub z floatami i LTCT, targety, flipy, twisty, cycle breaki, parity, float bufora rogów, pary memo, LTCT) i presetami.
 - Rzadkie filtry: gdy losowanie do skutku nie trafia, stan jest budowany od razu pod filtr z tym samym rozkładem. Każdy scramble pod filtr ma oznaczenie „wyszukany” albo „założony”.
