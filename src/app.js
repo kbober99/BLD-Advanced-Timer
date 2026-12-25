@@ -834,6 +834,9 @@ function startRun(){
   const sess=cur(); TM.t0=performance.now(); TM.memo=null; TM.run=null; setTimerState("running");
   if(isM(sess) && !isSingle(sess)){ const plan=planWithCuts(sess); TM.run={plan, stages:stagesOf(plan,plan.cuts), at:[]}; renderStage(); }
   else $("timerHint").textContent = SET.split ? "spacja = koniec memo" : "dowolny klawisz = stop";
+  runTick();
+}
+function runTick(){
   const tick = () => { if(TM.st!=="running") return; const ms=performance.now()-TM.t0; timerEl().textContent = fmtRun(ms); if(isM(cur())) mbldLimitHint(ms); TM.raf=requestAnimationFrame(tick); };
   TM.raf=requestAnimationFrame(tick);
 }
@@ -846,16 +849,21 @@ function mbldLimitHint(ms){ if(isSingle(cur())) return; const lim=wcaLimit(cur()
 /** próba MBLD: co robisz teraz i co po następnej spacji */
 function renderStage(){
   const {stages,at}=TM.run, i=at.length, next=stages[i+1];
-  $("timerHint").innerHTML = SET.mbldStage ? `<span class="stnow">${esc(stages[i].name)}</span><span class="stnext">spacja = ${next ? esc(next.name[0].toLowerCase()+next.name.slice(1)) : "koniec próby"}</span>` : "";
+  $("timerHint").innerHTML = SET.mbldStage ? `<span class="stnow">${esc(stages[i].name)}</span><span class="stnext">spacja = ${next ? esc(next.name[0].toLowerCase()+next.name.slice(1)) : "koniec próby"}${i ? " · Backspace = cofnij" : ""}</span>` : "";
   $("timerSub").textContent = SET.mbldStage && i ? `${stages[i-1].name} ${fmt(at[i-1]-(i>1?at[i-2]:0))}` : "";
 }
 function hitStage(now){
   const r=TM.run; if(r.at.length===r.stages.length-1){ stopRun(now); return; }
-  r.at.push(Math.round(now));
-  const cut=r.plan.cuts, memoEnd=MB.cutFlags(cut.m,r.plan.memo.length).filter(Boolean).length+1;
-  if(cut.e && r.at.length===memoEnd) TM.memo=now;
-  renderStage();
+  r.at.push(Math.round(now)); stageMemo(); renderStage();
 }
+function stageMemo(){ // czas memo wynika z naciśnięć: to spacja na znaczniku „koniec memo”
+  const r=TM.run, cut=r.plan.cuts, i=MB.cutFlags(cut.m,r.plan.memo.length).filter(Boolean).length;
+  TM.memo = cut.e && r.at.length>i ? r.at[i] : null;
+}
+/** Backspace w trakcie próby: cofa ostatnią spację, a czas biegnie dalej */
+function undoStage(){ if(TM.run.at.pop()!=null){ stageMemo(); renderStage(); } }
+/** cofa spację, która zakończyła próbę: czas liczy się od tego samego startu, jakby jej nie było */
+function resumeRun(){ setTimerState("running"); renderStage(); runTick(); }
 function hitDuringRun(){
   const now=performance.now()-TM.t0;
   if(TM.run){ hitStage(now); return; }
@@ -1177,7 +1185,7 @@ function openMbldResult(r){
       <div class="cubegrid">${Array.from({length:n},(_,i)=>`<button class="cubebtn ${st.fail.has(i)?"fail":""}" data-c="${i}">${esc(names[i]||i+1)}<small>${st.fail.has(i)?"nieułożona":"ułożona"}</small></button>`).join("")}</div>
       ${list.length<n?`<p class="note warn">Scramble nie zdążyły się wygenerować przed startem, więc ta próba zapisze się bez nich.</p>`:""}
       <div class="row" style="margin-top:10px"><input type="text" id="mCmt" placeholder="komentarz (opcjonalnie)" style="flex:1"></div>
-      <div class="dlgfoot"><button data-discard class="danger">Odrzuć podejście</button><span class="spacer"></span><button data-dnf>Zapisz jako DNF</button><button data-save class="primary">Zapisz (Enter)</button></div>`;
+      <div class="dlgfoot"><button data-discard class="danger">Odrzuć podejście</button><button data-resume title="Jeśli ostatnia spacja była przypadkowa: próba trwa dalej, a czas biegnie bez przerwy od startu">Wróć do próby</button><span class="spacer"></span><button data-dnf>Zapisz jako DNF</button><button data-save class="primary">Zapisz (Enter)</button></div>`;
     const okIn=d.querySelector("#mOk");
     okIn.oninput=()=>{ const v=Math.max(0,Math.min(n, Math.round(+okIn.value||0))); st.ok=v; if(st.fail.size!==n-v) st.fail.clear(); draw(); const o=d.querySelector("#mOk"); o.focus(); o.setSelectionRange(o.value.length,o.value.length); };
     d.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{ const i=+b.dataset.c; st.fail.has(i)?st.fail.delete(i):st.fail.add(i); st.ok=n-st.fail.size; draw(); });
@@ -1188,7 +1196,8 @@ function openMbldResult(r){
     d.querySelector("[data-save]").onclick=()=>save(false);
     d.querySelector("[data-dnf]").onclick=()=>save(true);
     d.querySelector("[data-discard]").onclick=()=>{ if(confirm("Odrzucić to podejście (nie zostanie zapisane)?")){ closeDlg(d); setTimerState("idle"); renderTimerIdle(); } };
-    d.onkeydown = e => { if(e.key==="Enter" && e.target.id!=="mCmt"){ e.preventDefault(); save(false); } else if(e.key==="Enter" && e.target.id==="mCmt"){ e.preventDefault(); save(false); } };
+    d.querySelector("[data-resume]").onclick=()=>{ closeDlg(d); if(document.activeElement) document.activeElement.blur(); resumeRun(); };
+    d.onkeydown = e => { if(e.target.closest("[data-resume]")) return; if(e.key==="Enter" && e.target.id!=="mCmt"){ e.preventDefault(); save(false); } else if(e.key==="Enter" && e.target.id==="mCmt"){ e.preventDefault(); save(false); } };
     d.oncancel = e => { e.preventDefault(); };
   };
   draw(); openDlg(d); setTimeout(()=>{ const o=d.querySelector("#mOk"); o && o.select(); }, 30);
@@ -1677,6 +1686,7 @@ function bindInput(){
     if(TM.st==="running"){
       if(e.key==="Escape"){ e.preventDefault(); cancelRun(); return; }
       if(["Shift","Control","Alt","Meta","CapsLock","Tab"].includes(e.key)) return;
+      if(e.key==="Backspace" && TM.run){ e.preventDefault(); if(!e.repeat) undoStage(); return; }
       e.preventDefault(); if(!e.repeat) press(); return;
     }
     if(e.ctrlKey && !e.altKey && !e.shiftKey && ["1","2","3"].includes(e.key)){
