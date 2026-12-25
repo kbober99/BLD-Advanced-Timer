@@ -357,7 +357,7 @@ function splitsHtml(pl, at, total){
     ${has("first") && has("rep") && !st.some(s=>s.kind==="mix") ? `<p class="note">Pierwsze przejścia razem <b>${fmt(sum("first"))}</b>, powtórki razem <b>${fmt(sum("rep"))}</b>.</p>` : ""}`;
 }
 const wcaLimit = n => Math.min(60, 10*n);
-const filterSig = () => JSON.stringify(filterActive() ? SET.filterSpec : null);
+const filterSig = () => JSON.stringify(filterActive() ? SET.filterSpec : null) + (SET.rot ? "" : "|bez orientacji");
 /** Dopasowuje zestaw scrambli do planu. Scramble trzymają się swojej kostki, a te z usuniętych miejsc przechodzą na nowe,
     więc zmiana planu w trakcie mieszania nie unieważnia już pomieszanych kostek. */
 function syncSet(){
@@ -2107,9 +2107,21 @@ function setTimerFilter(on){
     if(isM(cur()) && !dropSetOk()) return false;
     SET.filterSpec=spec; SET.filterUi=collectPreset("timer");
   } else if(isM(cur()) && !dropSetOk()) return false;
-  SET.filterOn=on; saveSet(); TS.scr=null; TS.pool=[]; refill();
-  if(isM(cur())) newMbldSet(); else nextScramble();
+  SET.filterOn=on; saveSet(); renewScrambles();
   renderScrUseNote(); return true;
+}
+/** po zmianie filtra albo orientacji: nowe scramble w timerze; rozpoczęty trening z listy zostaje na swoim scramblu */
+function renewScrambles(){
+  TS.pool=[];
+  if(!TS.train) TS.scr=null;
+  if(isM(cur())){ refill(); newMbldSet(); }
+  else if(TS.scr){ refill(); renderScramble(); }
+  else nextScramble();
+}
+/** losowa orientacja: jedno ustawienie dla listy w Scramblerze, timera 3BLD i MBLD (checkbox w Scramblerze = pole w Ustawieniach) */
+function setRotation(on){
+  if(on!==SET.rot && (!isM(cur()) || dropSetOk())){ SET.rot=on; saveSet(); renewScrambles(); }
+  $("sRot").checked=SET.rot; $("setRot").value=SET.rot?"1":"0";
 }
 /** krótki opis filtra aktywnego w timerze */
 function filterText(){
@@ -2166,7 +2178,8 @@ function bindSettings(){
   on("setUpdate", v=>SET.update=v);
   on("setSplit", v=>SET.split=v==="1");
   on("setHide", v=>SET.hideUi=v==="1");
-  on("setRot", v=>{ SET.rot=v==="1"; $("sRot").checked=SET.rot; TS.pool=[]; refill(); });
+  on("setRot", v=>setRotation(v==="1"));
+  $("sRot").addEventListener("change", ()=>setRotation($("sRot").checked));
   on("setReveal", v=>{ SET.reveal=v==="1"; renderLast(); });
   on("setPostDlg", v=>SET.postDlg=v==="1"); on("setPrep", v=>SET.mbldPrep=v==="1"); on("setStage", v=>SET.mbldStage=v==="1");
   on("setShowNet", v=>{ SET.showNet=v==="1"; applyWidgets(); }); on("setShowHist", v=>{ SET.showHist=v==="1"; applyWidgets(); });
