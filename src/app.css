@@ -90,6 +90,19 @@ kbd{font:600 11px var(--mono);border:1px solid var(--line);border-bottom-width:2
 #tList tr:hover td{background:var(--accent-soft)}
 #tList tr.dnf td.r{color:var(--bad)}
 #tList tr.best td.r{color:var(--good);font-weight:700}
+#tList tr.mrow td{padding:5px 4px;vertical-align:top}
+#tList tr.mrow td.n{width:20px}
+#tList.mlist thead th{padding:5px 4px;font-size:10px;letter-spacing:0}
+#tList .mmemo{width:100%}
+#tList td.mpl{line-height:1.25;font-size:11.5px}
+#tList td.mpl b{display:block}
+#tList .mpk{display:flex;flex-wrap:wrap;justify-content:center;gap:0 5px;min-width:min-content;max-width:9ch;color:var(--muted)}
+#tList .mres{font-weight:600;text-align:right}
+#tList .mres.rfull{color:var(--good)} #tList .mres.rpart{color:var(--warn)} #tList .mres.rbad{color:var(--bad)}
+#tList tr.mbest .mres{text-decoration:underline;text-underline-offset:3px}
+#tList .mts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 6px}
+#tList .mt{display:block;min-width:4ch;text-align:right;line-height:1.25}
+#tList .mt small{display:block;font-size:10.5px;color:var(--muted)}
 .tmain{display:flex;flex-direction:column;min-width:0}
 .scrbar{padding:14px 22px 10px;border-bottom:1px solid var(--line);background:var(--panel)}
 .scrtools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}

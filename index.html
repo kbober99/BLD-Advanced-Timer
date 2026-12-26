@@ -323,6 +323,19 @@ kbd{font:600 11px var(--mono);border:1px solid var(--line);border-bottom-width:2
 #tList tr:hover td{background:var(--accent-soft)}
 #tList tr.dnf td.r{color:var(--bad)}
 #tList tr.best td.r{color:var(--good);font-weight:700}
+#tList tr.mrow td{padding:5px 4px;vertical-align:top}
+#tList tr.mrow td.n{width:20px}
+#tList.mlist thead th{padding:5px 4px;font-size:10px;letter-spacing:0}
+#tList .mmemo{width:100%}
+#tList td.mpl{line-height:1.25;font-size:11.5px}
+#tList td.mpl b{display:block}
+#tList .mpk{display:flex;flex-wrap:wrap;justify-content:center;gap:0 5px;min-width:min-content;max-width:9ch;color:var(--muted)}
+#tList .mres{font-weight:600;text-align:right}
+#tList .mres.rfull{color:var(--good)} #tList .mres.rpart{color:var(--warn)} #tList .mres.rbad{color:var(--bad)}
+#tList tr.mbest .mres{text-decoration:underline;text-underline-offset:3px}
+#tList .mts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 6px}
+#tList .mt{display:block;min-width:4ch;text-align:right;line-height:1.25}
+#tList .mt small{display:block;font-size:10.5px;color:var(--muted)}
 .tmain{display:flex;flex-direction:column;min-width:0}
 .scrbar{padding:14px 22px 10px;border-bottom:1px solid var(--line);background:var(--panel)}
 .scrtools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
@@ -6811,7 +6824,7 @@ function planOf(sess){
 const defCuts = sess => ({m: SET.split && kindOf(sess)==="pack" ? true : [], e:!!SET.split, x:[]}); // paczka: po każdym przejściu, reszta: po memo
 const cutsOf = (sess, plan) => plan.cuts || defCuts(sess);
 const planWithCuts = sess => { const p=MB.copy(planOf(sess)); p.cuts=MB.copyCuts(cutsOf(sess,p)); return p; };
-/** etapy z nazwami: [{name, kind, cubes}], kind = first (pierwsze przejście) | rep (powtórka) | exec | mix */
+/** etapy z nazwami: [{name, kind, cubes}], cubes = ile różnych kostek (powtórka tej samej w jednym etapie liczy się raz), kind = first (pierwsze przejście) | rep (powtórka) | exec | mix */
 function stagesOf(plan, cuts){
   const m=MB.isMulti(plan), st=MB.stages(plan, cuts);
   return st.map(items=>{
@@ -6819,16 +6832,21 @@ function stagesOf(plan, cuts){
     if(memo.length===plan.memo.length) parts.push("Memo");
     else { let last=""; for(const x of memo){ const label=x.n===1 ? "Memo" : x.n===2 ? "Powtórka" : `${x.n-1}. powtórka`, nm=chipName(MB.blockOf(plan,x.id),m); if(label===last) parts[parts.length-1]+=", "+nm; else parts.push(`${label} ${nm}`); last=label; } }
     if(exec.length) parts.push(exec.length===plan.exec.length ? "Układanie" : `Układanie ${exec.map(x=>chipName(MB.blockOf(plan,x.id),m)).join(", ")}`);
-    return {name:parts.map((t,i)=>i ? t[0].toLowerCase()+t.slice(1) : t).join(" + "), cubes:items.reduce((a,x)=>a+MB.size(MB.blockOf(plan,x.id)),0),
+    return {name:parts.map((t,i)=>i ? t[0].toLowerCase()+t.slice(1) : t).join(" + "), cubes:[...new Set(items.map(x=>x.id))].reduce((a,id)=>a+MB.size(MB.blockOf(plan,id)),0),
       kind: memo.length && exec.length ? "mix" : exec.length ? "exec" : memo.every(x=>x.n===1) ? "first" : memo.every(x=>x.n>1) ? "rep" : "mix"};
   });
 }
+/** etapy zapisanej próby z czasami: [{name, kind, cubes, time, end}]; null, gdy brak międzyczasów; at i total jak w splitsHtml */
+function timedStages(pl, at, total){
+  const plan=pl && pl.cuts && Array.isArray(at) && at.length ? MB.normPlan(pl, DB.palace) : null; if(!plan) return null;
+  const st=stagesOf(plan, plan.cuts); if(st.length!==at.length+1) return null;
+  const end=[...at,total]; return st.map((s,i)=>({...s, end:end[i], time:end[i]-(i?end[i-1]:0)}));
+}
 /** tabela międzyczasów; at = momenty naciśnięć spacji w trakcie próby (sv.sp), total = czas całej próby */
 function splitsHtml(pl, at, total){
-  const plan=pl && pl.cuts && Array.isArray(at) && at.length ? MB.normPlan(pl, DB.palace) : null; if(!plan) return "";
-  const st=stagesOf(plan, plan.cuts); if(st.length!==at.length+1 || (st.length===2 && plan.cuts.e)) return ""; // samo memo / wykonanie jest już w nagłówku
-  const end=[...at,total], time=st.map((_,i)=>end[i]-(i?end[i-1]:0)), sum=k=>st.reduce((a,s,i)=>a+(s.kind===k?time[i]:0),0), has=k=>st.some(s=>s.kind===k);
-  return `<table class="sttab spltab"><thead><tr><th>Etap</th><th>Czas</th><th>Na kostkę</th><th>Od startu</th></tr></thead><tbody>${st.map((s,i)=>`<tr><th>${esc(s.name)}</th><td class="num"><b>${fmt(time[i])}</b></td><td class="num">${fmt(time[i]/s.cubes)}</td><td class="num muted">${fmt(end[i])}</td></tr>`).join("")}</tbody></table>
+  const st=timedStages(pl, at, total); if(!st || (st.length===2 && pl.cuts.e)) return ""; // samo memo / wykonanie jest już w nagłówku
+  const sum=k=>st.reduce((a,s)=>a+(s.kind===k?s.time:0),0), has=k=>st.some(s=>s.kind===k);
+  return `<table class="sttab spltab"><thead><tr><th>Etap</th><th>Czas</th><th>Na kostkę</th><th>Od startu</th></tr></thead><tbody>${st.map(s=>`<tr><th>${esc(s.name)}</th><td class="num"><b>${fmt(s.time)}</b></td><td class="num">${fmt(s.time/s.cubes)}</td><td class="num muted">${fmt(s.end)}</td></tr>`).join("")}</tbody></table>
     ${has("first") && has("rep") && !st.some(s=>s.kind==="mix") ? `<p class="note">Pierwsze przejścia razem <b>${fmt(sum("first"))}</b>, powtórki razem <b>${fmt(sum("rep"))}</b>.</p>` : ""}`;
 }
 const wcaLimit = n => Math.min(60, 10*n);
@@ -8040,25 +8058,44 @@ function renderStats(){
   renderHist(ok, vals[n-1]);
 }
 let listLimit = 10;
+/** krótki czas do wąskiej listy: od minuty bez setnych, poniżej z dziesiątymi */
+const fmtList = ms => ms<60000 ? fmt(ms).slice(0,-1) : fmt(ms,{noCs:true});
+/** miejsce próby: pałac, a pod nim paczki z numerami kostek (bez numerów = cała paczka); Z1, Z2… = zestawy niesklasyfikowane */
+function placeCell(s){
+  const plan=s.pl ? MB.normPlan(s.pl, DB.palace) : null; if(!plan) return "";
+  const pals=new Map(); for(const b of plan.blocks){ if(!pals.has(b.pal)) pals.set(b.pal,[]); pals.get(b.pal).push(b); }
+  return [...pals].map(([pal,bs])=>{
+    const items=bs.map(b=>{ const g=MB.rangeName(b, DB.palace); return `<span>${esc(MB.blockName(b,false)+(g && pal===MB.UNCL ? ":" : "")+g)}</span>`; }).join(" ");
+    return pal===MB.NONE || pal===MB.UNCL ? `<div class="mpk">${items}</div>` : `<b>${esc(pal)}</b><div class="mpk">${items}</div>`; }).join("");
+}
+/** wiersz próby MBLD: miejsce, wynik, czas, etapy memo, wykonanie; pod każdym czasem przeliczenie na jedną kostkę */
+function mbldRow(s, i, best){
+  const r=mbldRes(s), res = s.p===-1 && (r.ok==null || r.ok===r.n) ? "DNF" : `${r.ok==null?"?":r.ok}/${r.n}`;
+  const cls = r.dnf ? "rbad" : !r.known ? "" : r.ok===r.n ? "rfull" : "rpart";
+  const cell=(ms, n, name)=>`<span class="mt"${name?` title="${esc(name)}"`:""}>${fmtList(ms)}<small>${n ? fmtList(ms/n) : ""}</small></span>`;
+  const st=timedStages(s.pl, s.sp, s.t) || (s.m!=null ? [{name:"Memo", kind:"first", cubes:r.n, time:s.m}, {name:"Układanie", kind:"exec", cubes:r.n, time:s.t-s.m}] : []);
+  const isExe=(x,j)=>x.kind==="exec" || j===st.length-1, part=f=>st.filter(f).map(x=>cell(x.time, x.cubes, x.name)).join("");
+  const tip=[fmtDate(s.d), mbldStr(s)+(r.known ? `, ${r.pts} pkt` : ""), s.c].filter(Boolean).join("\n");
+  return `<tr data-i="${i}" class="mrow ${s===best?"mbest":""}" title="${esc(tip)}"><td class="n">${i+1}</td><td class="mpl">${placeCell(s)}</td><td class="mres ${cls}">${res}</td><td>${cell(s.t, r.n)}</td><td><div class="mts">${part((x,j)=>!isExe(x,j))}</div></td><td><div class="mts">${part(isExe)}</div></td></tr>`;
+}
 function renderList(){
   const sess=cur(), sv=sess.solves, t=$("tList");
   $("tListTitle").textContent = `Próby sesji (${sv.length})`;
   if(!sv.length){ t.innerHTML=`<tr><td class="muted" style="font-family:inherit;padding:12px">Brak ułożeń w tej sesji.</td></tr>`; return; }
   const from=Math.max(0, sv.length-listLimit);
   let rows="";
-  rows += !isTimed(sess) ? `<thead><tr><th>#</th><th>Wynik</th><th>Punkty</th></tr></thead><tbody>` : `<thead><tr><th>#</th><th>Czas</th><th>Memo</th><th>EXE</th></tr></thead><tbody>`;
+  rows += !isTimed(sess) ? `<thead><tr><th>#</th><th title="Pałac, paczka i numery kostek; sama litera = cała paczka">Pałac</th><th>Wynik</th><th>Czas</th><th class="mmemo">Memo</th><th>EXE</th></tr></thead><tbody>` : `<thead><tr><th>#</th><th>Czas</th><th>Memo</th><th>EXE</th></tr></thead><tbody>`;
   if(!isTimed(sess)){
     const best = sv.filter(s=>mbldKey(s)!==Infinity).sort((a,b)=>mbldKey(a)-mbldKey(b))[0];
-    for(let i=sv.length-1;i>=from;i--){ const s=sv[i], r=mbldRes(s);
-      rows += `<tr data-i="${i}" class="${r.dnf?"dnf":""} ${s===best?"best":""}" title="${esc(fmtDate(s.d))}${s.c?"\n"+esc(s.c):""}"><td class="n">${i+1}</td><td class="r">${esc(mbldStr(s))}</td><td class="sub">${r.known?r.pts+" pkt":""}</td></tr>`; }
+    for(let i=sv.length-1;i>=from;i--) rows += mbldRow(sv[i], i, best);
   } else {
     const vals=sv.map(val3), ok=vals.filter(v=>v!==Infinity), best=ok.length?Math.min(...ok):null;
     for(let i=sv.length-1;i>=from;i--){ const s=sv[i], v=vals[i];
       rows += `<tr data-i="${i}" class="${v===Infinity?"dnf":""} ${v===best?"best":""}" title="${esc(fmtDate(s.d))}${s.c?"\n"+esc(s.c):""}"><td class="n">${i+1}</td>
         <td class="r">${v===Infinity?`DNF${s.dr?` <span class="dr">${esc(dnfLabel(s))}</span>`:""}`:fmt(v)+(s.p===2000?"+":"")}${s.c?" 💬":""}</td><td class="sub">${s.m!=null?fmt(s.m):""}</td><td class="sub">${s.m!=null?fmt(s.t-s.m):""}</td></tr>`; }
   }
-  if(from>0) rows += `<tr data-more><td colspan="4" style="text-align:center;font-family:inherit"><button class="linkbtn">pokaż więcej (starszych: ${from})</button></td></tr>`;
-  t.innerHTML = rows+"</tbody>";
+  if(from>0) rows += `<tr data-more><td colspan="${isTimed(sess)?4:6}" style="text-align:center;font-family:inherit"><button class="linkbtn">pokaż więcej (starszych: ${from})</button></td></tr>`;
+  t.classList.toggle("mlist", !isTimed(sess)); t.innerHTML = rows+"</tbody>";
   t.onclick = e => { const tr=e.target.closest("tr"); if(!tr || tr.parentNode.tagName==="THEAD") return; if(tr.hasAttribute("data-more")){ listLimit+=listLimit<50?40:200; renderList(); return; } if(tr.dataset.i!=null) openSolve(sess, sv[+tr.dataset.i]); };
 }
 function renderSessOpts(){
