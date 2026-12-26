@@ -13,7 +13,7 @@ Całość działa offline jako jeden plik `index.html`. Dane zapisują się tylk
 - Typy sesji MBLD: Single, Paczka i Duża próba, każdy z własnym folderem.
 - Ekran przed próbą MBLD: liczba kostek, wybór paczek lub ich części, przeciągana kolejność memo (z powtórkami) i układania, układy pod własną nazwą.
 - Międzyczasy MBLD: na ekranie przed próbą wstawiasz znaczniki w miejscach, w których naciśniesz spację. W trakcie próby timer pokazuje obecny i następny etap, a po niej tabelę czasów etapów. Backspace cofa przypadkową spację.
-- Lista prób sesji MBLD: wynik w kolorze (komplet, zaliczona, DNF), czas, czas każdego etapu memo i wykonania, a pod każdym czasem przeliczenie na jedną kostkę.
+- Lista prób sesji MBLD: pałac, paczka i numery kostek, wynik w kolorze (komplet, zaliczona, DNF), czas, czas każdego etapu memo i wykonania, a pod każdym czasem przeliczenie na jedną kostkę.
 - Panel „Pokaż scramble”: każdy scramble w osobnej linii, podpisany miejscem w pałacu, z siatką i opcjonalnie z filtrem ze Scramblera.
 - W sesjach MBLD filtr liczy według memo z multi (weak swap, bez floatów); warunki na floaty i dodatkowe bufory są tam pomijane.
 - Okno po próbie Single: sprawdzenie Twojego memo litera po literze według zasad MBLD (krawędzie przed rogami, weak swap, bez floatów), powód DNF z zaznaczaniem zapomnianych obrazów, obrazy (postać lub obiekt) pod parami z podziałem na pokoje, własne obrazy flipów i twistów, czynności na parity oraz zdania z akcji lokacji.

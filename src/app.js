@@ -1572,7 +1572,15 @@ function renderStats(){
 let listLimit = 10;
 /** krótki czas do wąskiej listy: od minuty bez setnych, poniżej z dziesiątymi */
 const fmtList = ms => ms<60000 ? fmt(ms).slice(0,-1) : fmt(ms,{noCs:true});
-/** wiersz próby MBLD: wynik, czas, etapy memo, wykonanie; pod każdym czasem przeliczenie na jedną kostkę */
+/** miejsce próby: pałac, a pod nim paczki z numerami kostek (bez numerów = cała paczka); Z1, Z2… = zestawy niesklasyfikowane */
+function placeCell(s){
+  const plan=s.pl ? MB.normPlan(s.pl, DB.palace) : null; if(!plan) return "";
+  const pals=new Map(); for(const b of plan.blocks){ if(!pals.has(b.pal)) pals.set(b.pal,[]); pals.get(b.pal).push(b); }
+  return [...pals].map(([pal,bs])=>{
+    const items=bs.map(b=>{ const g=MB.rangeName(b, DB.palace); return `<span>${esc(MB.blockName(b,false)+(g && pal===MB.UNCL ? ":" : "")+g)}</span>`; }).join(" ");
+    return pal===MB.NONE || pal===MB.UNCL ? `<div class="mpk">${items}</div>` : `<b>${esc(pal)}</b><div class="mpk">${items}</div>`; }).join("");
+}
+/** wiersz próby MBLD: miejsce, wynik, czas, etapy memo, wykonanie; pod każdym czasem przeliczenie na jedną kostkę */
 function mbldRow(s, i, best){
   const r=mbldRes(s), res = s.p===-1 && (r.ok==null || r.ok===r.n) ? "DNF" : `${r.ok==null?"?":r.ok}/${r.n}`;
   const cls = r.dnf ? "rbad" : !r.known ? "" : r.ok===r.n ? "rfull" : "rpart";
@@ -1580,7 +1588,7 @@ function mbldRow(s, i, best){
   const st=timedStages(s.pl, s.sp, s.t) || (s.m!=null ? [{name:"Memo", kind:"first", cubes:r.n, time:s.m}, {name:"Układanie", kind:"exec", cubes:r.n, time:s.t-s.m}] : []);
   const isExe=(x,j)=>x.kind==="exec" || j===st.length-1, part=f=>st.filter(f).map(x=>cell(x.time, x.cubes, x.name)).join("");
   const tip=[fmtDate(s.d), mbldStr(s)+(r.known ? `, ${r.pts} pkt` : ""), s.c].filter(Boolean).join("\n");
-  return `<tr data-i="${i}" class="mrow ${s===best?"mbest":""}" title="${esc(tip)}"><td class="n">${i+1}</td><td class="mres ${cls}">${res}</td><td>${cell(s.t, r.n)}</td><td><div class="mts">${part((x,j)=>!isExe(x,j))}</div></td><td><div class="mts">${part(isExe)}</div></td></tr>`;
+  return `<tr data-i="${i}" class="mrow ${s===best?"mbest":""}" title="${esc(tip)}"><td class="n">${i+1}</td><td class="mpl">${placeCell(s)}</td><td class="mres ${cls}">${res}</td><td>${cell(s.t, r.n)}</td><td><div class="mts">${part((x,j)=>!isExe(x,j))}</div></td><td><div class="mts">${part(isExe)}</div></td></tr>`;
 }
 function renderList(){
   const sess=cur(), sv=sess.solves, t=$("tList");
@@ -1588,7 +1596,7 @@ function renderList(){
   if(!sv.length){ t.innerHTML=`<tr><td class="muted" style="font-family:inherit;padding:12px">Brak ułożeń w tej sesji.</td></tr>`; return; }
   const from=Math.max(0, sv.length-listLimit);
   let rows="";
-  rows += !isTimed(sess) ? `<thead><tr><th>#</th><th>Wynik</th><th>Czas</th><th>Memo</th><th>EXE</th></tr></thead><tbody>` : `<thead><tr><th>#</th><th>Czas</th><th>Memo</th><th>EXE</th></tr></thead><tbody>`;
+  rows += !isTimed(sess) ? `<thead><tr><th>#</th><th title="Pałac, paczka i numery kostek; sama litera = cała paczka">Pałac</th><th>Wynik</th><th>Czas</th><th class="mmemo">Memo</th><th>EXE</th></tr></thead><tbody>` : `<thead><tr><th>#</th><th>Czas</th><th>Memo</th><th>EXE</th></tr></thead><tbody>`;
   if(!isTimed(sess)){
     const best = sv.filter(s=>mbldKey(s)!==Infinity).sort((a,b)=>mbldKey(a)-mbldKey(b))[0];
     for(let i=sv.length-1;i>=from;i--) rows += mbldRow(sv[i], i, best);
@@ -1598,8 +1606,8 @@ function renderList(){
       rows += `<tr data-i="${i}" class="${v===Infinity?"dnf":""} ${v===best?"best":""}" title="${esc(fmtDate(s.d))}${s.c?"\n"+esc(s.c):""}"><td class="n">${i+1}</td>
         <td class="r">${v===Infinity?`DNF${s.dr?` <span class="dr">${esc(dnfLabel(s))}</span>`:""}`:fmt(v)+(s.p===2000?"+":"")}${s.c?" 💬":""}</td><td class="sub">${s.m!=null?fmt(s.m):""}</td><td class="sub">${s.m!=null?fmt(s.t-s.m):""}</td></tr>`; }
   }
-  if(from>0) rows += `<tr data-more><td colspan="${isTimed(sess)?4:5}" style="text-align:center;font-family:inherit"><button class="linkbtn">pokaż więcej (starszych: ${from})</button></td></tr>`;
-  t.innerHTML = rows+"</tbody>";
+  if(from>0) rows += `<tr data-more><td colspan="${isTimed(sess)?4:6}" style="text-align:center;font-family:inherit"><button class="linkbtn">pokaż więcej (starszych: ${from})</button></td></tr>`;
+  t.classList.toggle("mlist", !isTimed(sess)); t.innerHTML = rows+"</tbody>";
   t.onclick = e => { const tr=e.target.closest("tr"); if(!tr || tr.parentNode.tagName==="THEAD") return; if(tr.hasAttribute("data-more")){ listLimit+=listLimit<50?40:200; renderList(); return; } if(tr.dataset.i!=null) openSolve(sess, sv[+tr.dataset.i]); };
 }
 function renderSessOpts(){
