@@ -144,10 +144,16 @@ dialog.dlg::backdrop{background:rgba(0,0,0,.45)}
 dialog.dlg h3{margin:0 0 4px;font-size:15px}
 .dlgfoot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px;flex-wrap:wrap}
 .dlgfoot .spacer{flex:1}
-.cubegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px;margin-top:10px}
-.cubebtn{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 4px;border-radius:8px;border:1px solid var(--good);background:var(--good-soft);color:var(--good);font:600 13px var(--mono);cursor:pointer}
-.cubebtn small{font:500 10px system-ui,sans-serif;color:inherit;opacity:.85}
-.cubebtn.fail{border-color:var(--bad);background:var(--bad-soft);color:var(--bad)}
+.cubegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:8px;margin-top:10px}
+.cubetile{display:flex;flex-direction:column;border:1px solid var(--good);border-radius:8px;overflow:hidden}
+.cubetile button{border:0;border-radius:0;cursor:pointer;width:100%}
+.cubetile button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.cubeopen{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:7px 4px;background:var(--panel);color:var(--ink)}
+.cubeopen:hover{background:var(--chip)}
+.cubeopen b{font:700 16px var(--mono)} .cubeopen small{font-size:11px;color:var(--muted)} .cubeopen .cubeerr{color:var(--bad)}
+.cubebtn{padding:6px 4px;background:var(--good-soft);color:var(--good);font-size:12px;font-weight:600}
+.cubetile.fail{border-color:var(--bad)} .cubebtn.fail{background:var(--bad-soft);color:var(--bad)}
+.cumemo{margin:4px 0 6px;cursor:default;color:var(--ink)}
 .bigres{font:700 34px var(--mono);margin:6px 0 2px}
 .bigres.dnf{color:var(--bad)}
 .scrlist{margin:8px 0 0;padding-left:34px;max-height:56vh;overflow:auto;font:13px/1.5 var(--mono)}
