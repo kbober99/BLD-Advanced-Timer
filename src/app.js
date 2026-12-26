@@ -293,11 +293,11 @@ function fitLine(el){ // scramble zawsze w jednej linii: zmniejszaj czcionkę, a
   while(el.scrollWidth>el.clientWidth+1 && fs>8){ fs-=0.5; el.style.fontSize=fs+"px"; }
 }
 window.addEventListener("resize", ()=>{ const el=$("scrText"); if(el.classList.contains("one")) fitLine(el); document.querySelectorAll("dialog[open] .one").forEach(fitLine); });
-function scrListHtml(list, fails, withMemo, how, names, feat){
+function scrListHtml(list, fails, withMemo, how, names, feat, extra){
   const fs = new Set(fails||[]);
   return `<ol class="scrlist">${list.map((s,i)=>{ let meta="";
     if(withMemo){ const f=uf((feat||featOf)(s)); if(f&&f.ok) meta=`<div class="meta"><code class="nota">${esc(f.notation)}</code> ${f.algorithms} alg${f.parity?" · parity":""} · ${esc(f.edge_pairs.join(" "))} | ${esc(f.corner_pairs.join(" "))}</div>`; }
-    return `<li class="${fs.has(i)?"fail":""}">${names?`<b class="cname">${esc(names[i])}</b> `:""}${esc(s)}${fs.has(i)?` <span class="pill bad">nieułożona</span>`:""}${how&&how[i]?" "+howHtml(how[i]):""}${meta}</li>`; }).join("")}</ol>`;
+    return `<li class="${fs.has(i)?"fail":""}">${names?`<b class="cname">${esc(names[i])}</b> `:""}${esc(s)}${fs.has(i)?` <span class="pill bad">nieułożona</span>`:""}${how&&how[i]?" "+howHtml(how[i]):""}${meta}${extra?extra(i):""}</li>`; }).join("")}</ol>`;
 }
 function printMbld(){ const plan=planOf(cur()), nm=cubeNames(plan);
   printList(TS.mset.list, `MBLD, ${plCubes(TS.mset.n)}, ${fmtDate(Date.now()).slice(0,16)}`, nm, `Memo: ${orderText(plan,plan.memo)}. Układanie: ${orderText(plan,plan.exec)}.`); }
@@ -802,6 +802,45 @@ function saveSingle(r){ // jak w 3BLD: próba zapisuje się od razu, a okno po p
   setSingle(sv, true); if(ms && ms.how[0]) sv.g=ms.how[0];
   afterAttempt(sess, sv); if(SET.postDlg) setTimeout(()=>postSolve(sess, sv), 0);
 }
+/* ---- memo pojedynczych kostek w paczce i dużej próbie ----
+   sv.cu = {numer kostki: {um, im, dr, drt, drl, fg}}: te same pola co w próbie Single. To, czy kostka wyszła, dalej mówi sv.fail. */
+const CUBE_KEYS=["um","im","dr","drt","drl","fg"];
+const cubeN = sv => sv.n||(sv.s||[]).length;
+function cubeAt(sv, i){ // miejsce kostki w pałacu
+  const p=sv.pl && MB.normPlan(sv.pl, DB.palace), a=p ? MB.cubes(p) : []; return a.length===((sv.s||[]).length||sv.n) && a[i] ? {at:a[i], name:MB.cubeName(a[i], MB.isMulti(p))} : {at:null, name:String(i+1)};
+}
+/** kostka jako próba Single (kopia robocza), żeby działało na niej to samo okno i to samo sprawdzanie; zapis przez setCube */
+function cubeSv(sv, i){
+  const {at}=cubeAt(sv,i), v=Object.assign({cube:true, t:sv.t, s:[(sv.s||[])[i]||""], pl:at ? MB.singlePlan(at.pal, at.pack, at.c) : null}, JSON.parse(JSON.stringify((sv.cu||{})[i]||{})));
+  v.n=1; v.p=(sv.fail||[]).includes(i) ? -1 : 0; v.ok=v.p ? 0 : 1; return v;
+}
+function markCube(sv, i, bad){
+  const f=new Set(sv.fail||[]); if(f.has(i)===bad) return;
+  bad ? f.add(i) : f.delete(i); sv.fail=[...f].sort((a,b)=>a-b); sv.ok=cubeN(sv)-f.size;
+}
+function setCube(sv, i, v){
+  const o={}, cu=Object.assign({}, sv.cu); for(const k of CUBE_KEYS) if(v[k]!=null) o[k]=v[k];
+  if(Object.keys(o).length) cu[i]=o; else delete cu[i];
+  if(Object.keys(cu).length) sv.cu=cu; else delete sv.cu;
+  markCube(sv, i, v.p===-1);
+}
+/** powód DNF zostaje tylko przy kostkach oznaczonych jako nieułożone */
+function pruneCubes(sv){
+  for(const i of Object.keys(sv.cu||{})) if(!(sv.fail||[]).includes(+i)){ const c=sv.cu[i]; delete c.dr; delete c.drt; delete c.drl; delete c.fg; if(!Object.keys(c).length) delete sv.cu[i]; }
+  if(sv.cu && !Object.keys(sv.cu).length) delete sv.cu;
+}
+const memoGood = m => (!m.ve||m.ve.ok) && (!m.vc||m.vc.ok);
+/** okno memo jednej kostki; done() po każdym zapisie, także przy przejściu do następnej */
+function openCube(sess, sv, i, done){
+  const v=cubeSv(sv,i), n=cubeN(sv);
+  postSolve(sess, v, next=>{ setCube(sv,i,v); done(); if(next) openCube(sess, sv, i+1, done); }, true, {i, n, name:cubeAt(sv,i).name});
+}
+/** podsumowanie kostki w szczegółach próby */
+function cubeInfoHtml(sv, i){
+  const v=cubeSv(sv,i), on=new Set(v.fg||[]), lost=on.size ? forgRooms(v, v.um).flatMap(r=>r.items).filter(x=>on.has(forgId(x))) : [];
+  return `<div class="cumemo">${v.p===-1 && v.dr?`<div class="small">Powód DNF: <b>${esc(dnfLabel(v))}</b>${lost.length?` · ${lost.map(x=>`<code class="pc diff">${esc(x.pair||x.label)}</code>${x.text?" "+esc(x.text):""}`).join(", ")}`:""}</div>`:""}
+    ${v.um?userMemoHtml(v,false):""}<button class="linkbtn" data-cu="${i}">${v.um?"Popraw memo kostki":"Podaj memo kostki"}</button></div>`;
+}
 /* ---- obrazy: pokoje 1–2 = krawędzie i flipy, pokój 3 = rogi, twisty i parity ----
    DB.turns = własne obrazy obrotów i czynności na parity, klucze w wewnętrznym schemacie liter: "f:A" flip, "t:s" twist, "p:B" parity, "l:Bs" LTCT.
    sv.im = {e:"pop…", c:"po…"}: wybór postaci (p) lub obiektu (o) dla kolejnych par z sv.um. */
@@ -984,7 +1023,7 @@ function stopRun(ms){
   $("timerHint").textContent = "";
   const sess=cur();
   if(isSingle(sess)) saveSingle({t:total, m:memo});
-  else if(isM(sess)) openMbldResult({t:total, m:memo, plan:TM.run.plan, sp:TM.run.at});
+  else if(isM(sess)) openMbldResult({t:total, m:memo, plan:TM.run.plan, sp:TM.run.at, draft:TM.run.draft});
   else { const sv={id:uid(), t:total, m:memo, p:0, d:Date.now(), s: TS.scr ? TS.scr.s : "", c:""}; if(TS.scr && TS.scr.how) sv.g=TS.scr.how; addSolve3(sv); if(SET.postDlg) setTimeout(()=>postSolve(sess, sv), 0); }
 }
 function cancelRun(){ cancelAnimationFrame(TM.raf); setTimerState("idle"); timerEl().textContent="—"; $("timerSub").textContent="przerwano (bez zapisu)"; $("timerHint").textContent=""; }
@@ -999,7 +1038,7 @@ function addSolve3(sv){
   const sess=cur(); sess.solves.push(sv); TM.lastSolveId=sv.id; saveDB(); anaMark();
   nextScramble(); renderSide(); renderLast();
 }
-function setPen(sv, p){ if(isOne(sv)) setSingle(sv, p!==-1); else sv.p=p; saveDB(); anaMark(); renderSide(); renderLast(); if(TM.st==="idle"||TM.st==="stopped") timerEl().textContent = fmt(val3(sv)===Infinity?sv.t:val3(sv)); }
+function setPen(sv, p){ if(sv.cube){ setSingle(sv, p!==-1); return; } if(isOne(sv)) setSingle(sv, p!==-1); else sv.p=p; saveDB(); anaMark(); renderSide(); renderLast(); if(TM.st==="idle"||TM.st==="stopped") timerEl().textContent = fmt(val3(sv)===Infinity?sv.t:val3(sv)); }
 function delSolve(sess, sv, ask){
   if(ask && !confirm("Usunąć to ułożenie?")) return false;
   const i=sess.solves.indexOf(sv); if(i<0) return false; sess.solves.splice(i,1); saveDB(); anaMark(); renderSide(); renderLast(); return true;
@@ -1155,17 +1194,17 @@ function predictHtml(sv, r){
 }
 const fmtNum=(v,d)=>(+v).toFixed(d);
 /* ---- okno po próbie ---- */
-function postSolve(sess, sv, after, forceMemo){
+function postSolve(sess, sv, after, forceMemo, cube){ // cube = {i, n, name}: jedna kostka z paczki lub dużej próby
   const one=isOne(sv), scr=scrOf(sv), d=$("dlgPost"), g=scr?uf(featSv(sv)):null, hasG=!!(g&&g.ok), img=one && imagesOn(), withMemo=hasG && ((one ? SET.askMemoM : SET.askMemo) || forceMemo);
   const pre = sv.um || (hasG ? {e:g.edge_pairs.join(" "), c:g.corner_pairs.join(" ")} : {e:"",c:""});
   const skipE = sv.um ? sv.um.e==null : !!SET.umSkipE, skipC = sv.um ? sv.um.c==null : !!SET.umSkipC;
-  const head=()=>{ const v=val3(sv); return `<div class="pbig ${v===Infinity?"dnf":""}">${v===Infinity?`DNF <span class="muted">(${fmt(sv.t)})</span>`:fmt(v)+(sv.p===2000?"+":"")}</div>
+  const head=()=>{ const v=val3(sv); if(cube) return `<div class="pbig ${sv.p===-1?"dnf":""}">${esc(cube.name)}</div>`; return `<div class="pbig ${v===Infinity?"dnf":""}">${v===Infinity?`DNF <span class="muted">(${fmt(sv.t)})</span>`:fmt(v)+(sv.p===2000?"+":"")}</div>
       <div class="psplit">${sv.m!=null?`memo <b>${fmt(sv.m)}</b> · wykonanie <b>${fmt(sv.t-sv.m)}</b>`:`<span class="muted">bez podziału memo / wykonanie</span>`}</div>`; };
   d.classList.toggle("wide", withMemo && img);
-  d.innerHTML = `<div class="dlghead"><div class="small muted">Próba ${sess.solves.indexOf(sv)+1} · ${esc(sess.name)}</div><button data-x title="Zamknij (Esc)">✕</button></div>
+  d.innerHTML = `<div class="dlghead"><div class="small muted">${cube ? `Memo kostki ${cube.i+1} z ${cube.n}` : `Próba ${sess.solves.indexOf(sv)+1}`} · ${esc(sess.name)}</div><button data-x title="Zamknij (Esc)">✕</button></div>
     <div class="phead"><div id="pTime"></div><span class="spacer"></span>
-      <div class="seg" id="pPen"><button data-p="0" title="Ctrl+1">OK</button>${one?"":`<button data-p="2000" title="Ctrl+2">+2</button>`}<button data-p="-1" title="Ctrl+3">DNF</button></div>
-      <button data-del class="danger" title="Usuń tę próbę">Usuń próbę</button></div>
+      <div class="seg" id="pPen"><button data-p="0" title="Ctrl+1">${cube?"Ułożona":"OK"}</button>${one?"":`<button data-p="2000" title="Ctrl+2">+2</button>`}<button data-p="-1" title="Ctrl+3">${cube?"Nieułożona":"DNF"}</button></div>
+      ${cube?"":`<button data-del class="danger" title="Usuń tę próbę">Usuń próbę</button>`}</div>
     <div id="pDnf"></div>${one?`<div id="pForg"></div>`:""}
     <div class="pscr one">${scr?esc(scr):`<span class="muted">brak scrambla</span>`}</div>
     ${hasG?`<div class="small muted" style="margin-top:4px"><code class="nota">${esc(g.notation)}</code> ${g.algorithms} alg${g.parity?" · parity":""}${g.flip_edges.length?" · flipy "+esc(g.flip_edges.join(" ")):""}${g.twist_corners&&g.twist_corners.length?" · twisty "+esc(g.twist_corners.join(" ")):""}${one?` · ${weakNote(g)}`:""}</div>`:""}
@@ -1175,8 +1214,8 @@ function postSolve(sess, sv, after, forceMemo){
       <div class="prow"><span class="lbl" title="Mała litera w ostatnim kafelku = LTCT (np. Gb)">Rogi${g.ltct_code?`<br><span class="ltchint">LTCT? ${esc(g.ltct_code)}</span>`:""}</span>${pairBoxHtml("pC", parsePairs(pre.c, true), skipC, true, img)}<label class="tog small"><input type="checkbox" id="pSkipC" ${skipC?"checked":""}><span>pomiń</span></label></div>
       <div id="pPrev"></div>`:""}
     ${one?"":`<div id="pPred"><div class="sechead" style="margin-top:12px">Próba vs model (Analizer)</div><p class="muted small">liczenie…</p></div>`}
-    <div class="dlgfoot"><span class="small muted"><kbd>Enter</kbd> zapisz i dalej · <kbd>Esc</kbd> zamknij · <kbd>Ctrl</kbd>+${one?"<kbd>3</kbd> DNF":"<kbd>2</kbd>/<kbd>3</kbd> +2/DNF"}</span><span class="spacer"></span>
-      ${withMemo?`<button data-same>Tak jak analizer</button>`:""}<button data-ok class="primary">OK (Enter)</button></div>`;
+    <div class="dlgfoot"><span class="small muted"><kbd>Enter</kbd> ${cube?"zapisz i wróć":"zapisz i dalej"} · <kbd>Esc</kbd> zamknij · <kbd>Ctrl</kbd>+${cube?"<kbd>3</kbd> nieułożona":one?"<kbd>3</kbd> DNF":"<kbd>2</kbd>/<kbd>3</kbd> +2/DNF"}</span><span class="spacer"></span>
+      ${withMemo?`<button data-same>Tak jak analizer</button>`:""}${cube&&cube.i<cube.n-1?`<button data-next title="Ctrl+Enter">Zapisz i następna ›</button>`:""}<button data-ok class="primary">OK (Enter)</button></div>`;
   const q=s=>d.querySelector(s);
   const drawPen=()=>d.querySelectorAll("#pPen button").forEach(b=>b.classList.toggle("on", +b.dataset.p===sv.p));
   // zapomniane obrazy: wybór pod powodem DNF i oznaczenie tych samych kafelków w memo
@@ -1202,16 +1241,17 @@ function postSolve(sess, sv, after, forceMemo){
   let closed=false;
   const finish=(mode)=>{ if(closed) return; closed=true;
     const dt=q("#drTxt"); if(dt && sv.dr==="other"){ sv.drt=dt.value.trim(); if(!sv.drt) delete sv.drt; saveDB(); renderList(); }
-    if(withMemo && (mode==="ok"||mode==="same")){
+    if(withMemo && mode!=="x"){
       const um = mode==="same" ? {e:g.edge_pairs.join(" "), c:g.corner_pairs.join(" ")} : curUm();
       SET.umSkipE = um.e==null; SET.umSkipC = um.c==null; saveSet();
       sv.um = (um.e==null && um.c==null) ? null : um; if(!sv.um) delete sv.um;
       if(img && sv.um){ if(mode==="same") rooms=imageRooms(sv, g.edge_pairs, g.corner_pairs, kinds); sv.im={e:kindText("e"), c:kindText("c")}; } else delete sv.im; saveDB(); anaMark(); }
     if(sv.fg){ forgPrune(sv); saveDB(); }
-    closeDlg(d); if(document.activeElement) document.activeElement.blur(); renderLast(); after && after(); };
+    closeDlg(d); if(document.activeElement) document.activeElement.blur(); if(!cube) renderLast(); after && after(mode==="next"); };
   drawHead(); dnfReasonBind(q("#pDnf"), sv, ()=>{ renderList(); if(one){ q("#pTime").innerHTML=head(); drawPen(); drawForg(); } });
   q("#pPen").onclick=e=>{ const b=e.target.closest("button[data-p]"); if(b) pen(+b.dataset.p); };
-  q("[data-del]").onclick=()=>{ if(!confirm("Usunąć tę próbę?")) return; closed=true; closeDlg(d); delSolve(sess, sv, false);
+  if(cube){ const b=q("[data-next]"); if(b) b.onclick=()=>finish("next"); }
+  else q("[data-del]").onclick=()=>{ if(!confirm("Usunąć tę próbę?")) return; closed=true; closeDlg(d); delSolve(sess, sv, false);
     if(TM.st==="idle"||TM.st==="stopped"){ timerEl().textContent=fmt(0); $("timerSub").textContent="próba usunięta"; } after && after(); };
   q("[data-x]").onclick=()=>finish("x");
   q("[data-ok]").onclick=()=>finish("ok");
@@ -1224,7 +1264,7 @@ function postSolve(sess, sv, after, forceMemo){
       box.addEventListener("input", e=>{ if(!e.target.classList.contains("ptext")) return; setTurn(e.target.dataset.key, e.target.value); prev(); });
     } }
   d.onkeydown=e=>{
-    if(e.key==="Enter"){ e.preventDefault(); finish("ok"); return; }
+    if(e.key==="Enter"){ e.preventDefault(); if(!e.repeat) finish(e.ctrlKey && q("[data-next]") ? "next" : "ok"); return; }
     if(e.altKey && (one || sv.p===-1) && /^[1-9]$/.test(e.key)){ e.preventDefault(); const r=dnfReasons()[+e.key-1]; const b=r&&q(`#pDnf [data-dr="${r[0]}"]`); if(b) b.click(); return; }
     if(e.ctrlKey && !e.altKey && ["1","2","3"].includes(e.key)){ e.preventDefault(); if(!one || e.key!=="2") pen({"1":0,"2":2000,"3":-1}[e.key]); return; }
     if(e.code==="Space" && e.target.tagName!=="INPUT" && !e.target.closest("[data-fg]")) e.preventDefault(); };
@@ -1244,10 +1284,15 @@ function dnfStatsHtml(){
     ${rows.map(([l,n])=>`<tr><th>${l}</th><td class="num">${n}</td><td class="num">${Math.round(100*n/all.length)}%</td></tr>`).join("")}</tbody></table>`;
 }
 function deepSingleHtml(){
-  const rows=[]; for(const s of DB.sessions) if(isSingle(s)) for(const sv of s.solves){ const m=isOne(sv) && memoCompare(sv); if(m) rows.push({sv,m}); }
-  if(!rows.length) return `<p class="muted small">Brak jeszcze prób Single z podanym memo.</p>`;
+  const rows=[], cubes=[]; for(const s of DB.sessions) if(isM(s)) for(const sv of s.solves){
+    if(isSingle(s)){ const m=isOne(sv) && memoCompare(sv); if(m) rows.push({sv,m}); continue; }
+    for(const i of Object.keys(sv.cu||{})){ const v=cubeSv(sv,+i), m=memoCompare(v); if(m) cubes.push({sv:v, m, unsure:sv.ok==null || (sv.fail||[]).length!==cubeN(sv)-sv.ok}); } }
+  return (rows.length ? memoStatsHtml(rows) : `<p class="muted small">Brak jeszcze prób Single z podanym memo.</p>`)
+    + (cubes.length ? `<div class="sechead" style="margin-top:14px">Kostki z paczek i dużych prób</div>`+memoStatsHtml(cubes) : "");
+}
+function memoStatsHtml(rows){ // unsure = nie wiadomo, które kostki w próbie nie wyszły, więc ACC ich nie liczy
   const part=k=>rows.filter(r=>r.m[k]), pct=a=>a.length?Math.round(100*a.filter(Boolean).length/a.length)+"%":"–", acc=a=>pct(a.map(r=>r.sv.p!==-1));
-  const good=r=>(!r.m.ve||r.m.ve.ok)&&(!r.m.vc||r.m.vc.ok), ok=rows.filter(good), bad=rows.filter(r=>!good(r)), E=part("ve"), C=part("vc");
+  const sure=rows.filter(r=>!r.unsure), ok=sure.filter(r=>memoGood(r.m)), bad=sure.filter(r=>!memoGood(r.m)), E=part("ve"), C=part("vc");
   return `<table class="kvtab" style="max-width:640px"><tbody>
     <tr><th>Krawędzie poprawne</th><td class="num">${pct(E.map(r=>r.m.ve.ok))} <span class="muted">(${E.length})</span></td><th>Rogi poprawne</th><td class="num">${pct(C.map(r=>r.m.vc.ok))} <span class="muted">(${C.length})</span></td></tr>
     <tr><th>ACC przy poprawnym memo</th><td class="num">${acc(ok)} <span class="muted">(${ok.length})</span></td><th>ACC przy błędzie w memo</th><td class="num">${acc(bad)} <span class="muted">(${bad.length})</span></td></tr></tbody></table>`;
@@ -1308,39 +1353,46 @@ function analyzeInAnalyzer(sv){
 /* ===================== MBLD: wynik po ułożeniu ===================== */
 function openMbldResult(r){
   const sess=cur(), ms=TS.mset, n = sess.opts.n||10;
-  const list = ms && ms.sess===sess.id && ms.ready===ms.n ? ms.list.slice() : [], plan=r.plan, names=cubeNames(plan);
+  const list = ms && ms.sess===sess.id && ms.ready===ms.n ? ms.list.slice() : [], plan=r.plan;
   const lim = wcaLimit(n)*60000;
-  const st = {fail:new Set(), ok:n};
+  const st = Object.assign({fail:[], ok:n, c:""}, r.draft, {s:list, n, pl:plan, t:r.t});   // ma kształt zapisanej próby, więc działają na nim setCube i cubeSv
+  const tile = i => {
+    const v=cubeSv(st,i), m=v.um && memoCompare(v), bad=v.p===-1, name=esc(cubeAt(st,i).name);
+    return `<div class="cubetile ${bad?"fail":""}"><button class="cubeopen" data-cu="${i}" title="Wpisz memo kostki ${name}"><b>${name}</b><small>${m ? memoGood(m) ? "memo ✓" : `<span class="cubeerr">błąd w memo</span>` : !v.s[0] ? "bez scrambla" : v.um ? "memo zapisane" : "wpisz memo"}</small>${bad&&v.dr?`<small>${esc(dnfLabel(v))}</small>`:""}</button>
+      <button class="cubebtn ${bad?"fail":""}" data-c="${i}" aria-pressed="${bad}" title="Kliknij, żeby zmienić na: ${bad?"ułożona":"nieułożona"}">${bad?"nieułożona":"ułożona"}</button></div>`; };
   const d=$("dlgMbld");
   const draw = () => {
+    const cm=d.querySelector("#mCmt"); if(cm) st.c=cm.value;
     const okN = st.ok, pts=okN-(n-okN), dnf = okN<2 || pts<0;
     d.innerHTML = `<div class="dlghead"><div><div class="small muted">MBLD — wpisz wynik</div>
         <div class="bigres ${dnf?"dnf":""}">${okN}/${n} <span style="font-size:22px">${fmt(r.t)}</span></div>
         <div class="small muted">${r.m!=null?`memo ${fmt(r.m)} · wykonanie ${fmt(r.t-r.m)} · `:""}punkty ${pts}${dnf?" · <b class='warn'>DNF</b> (mniej niż 2 kostki albo punkty &lt; 0)":""}${r.t>lim?` · <span class="warn">przekroczony limit ${lim/60000} min — wg WCA wynik liczy się na moment limitu</span>`:""}</div></div></div>
       ${splitsHtml(plan, r.sp, r.t)}
       <div class="row" style="margin-top:12px;gap:10px">
-        <label class="ctl">Ułożone kostki <input type="number" id="mOk" min="0" max="${n}" value="${okN}" style="width:90px"></label>
-        <span class="note" style="margin:0">albo kliknij kostki, które <b>nie</b> zostały ułożone (zapamiętane do analizy):</span>
+        <label class="ctl">Ułożone kostki <input type="text" inputmode="numeric" id="mOk" autocomplete="off" value="${okN}" style="width:90px"></label>
+        <span class="note" style="margin:0">albo kliknij <b>„ułożona”</b> pod kostką, która nie wyszła. Kliknięcie samej kostki otwiera jej memo.</span>
       </div>
-      <div class="cubegrid">${Array.from({length:n},(_,i)=>`<button class="cubebtn ${st.fail.has(i)?"fail":""}" data-c="${i}">${esc(names[i]||i+1)}<small>${st.fail.has(i)?"nieułożona":"ułożona"}</small></button>`).join("")}</div>
+      <div class="cubegrid">${Array.from({length:n},(_,i)=>tile(i)).join("")}</div>
       ${list.length<n?`<p class="note warn">Scramble nie zdążyły się wygenerować przed startem, więc ta próba zapisze się bez nich.</p>`:""}
-      <div class="row" style="margin-top:10px"><input type="text" id="mCmt" placeholder="komentarz (opcjonalnie)" style="flex:1"></div>
+      <div class="row" style="margin-top:10px"><input type="text" id="mCmt" value="${esc(st.c)}" placeholder="komentarz (opcjonalnie)" style="flex:1"></div>
       <div class="dlgfoot"><button data-discard class="danger">Odrzuć podejście</button><button data-resume title="Jeśli ostatnia spacja była przypadkowa: próba trwa dalej, a czas biegnie bez przerwy od startu">Wróć do próby</button><span class="spacer"></span><button data-dnf>Zapisz jako DNF</button><button data-save class="primary">Zapisz (Enter)</button></div>`;
     const okIn=d.querySelector("#mOk");
-    okIn.oninput=()=>{ const v=Math.max(0,Math.min(n, Math.round(+okIn.value||0))); st.ok=v; if(st.fail.size!==n-v) st.fail.clear(); draw(); const o=d.querySelector("#mOk"); o.focus(); o.setSelectionRange(o.value.length,o.value.length); };
-    d.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{ const i=+b.dataset.c; st.fail.has(i)?st.fail.delete(i):st.fail.add(i); st.ok=n-st.fail.size; draw(); });
+    okIn.oninput=()=>{ const v=Math.max(0,Math.min(n, +okIn.value.replace(/\D/g,"")||0)); st.ok=v; if(st.fail.length!==n-v) st.fail=[]; draw(); const o=d.querySelector("#mOk"); o.focus(); o.setSelectionRange(o.value.length,o.value.length); };
+    const redraw=()=>{ draw(); d.querySelector("[data-save]").focus({preventScroll:true}); };   // fokus na „Zapisz”, żeby Enter działał też po kliknięciu kostki
+    d.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{ const i=+b.dataset.c; markCube(st, i, !st.fail.includes(i)); redraw(); });
+    d.querySelectorAll("[data-cu]").forEach(b=>b.onclick=()=>openCube(sess, st, +b.dataset.cu, redraw));
     const save = (dnfAll) => {
-      const sv = {id:uid(), t:r.t, m:r.m, p: dnfAll?-1:0, d:Date.now(), s:list, n, ok: st.ok, fail: st.fail.size===n-st.ok && st.fail.size ? [...st.fail].sort((a,b)=>a-b) : (st.ok===n?[]:null), c: d.querySelector("#mCmt").value||"", over: r.t>lim || undefined, pl:plan, sp: r.sp.length ? r.sp : undefined};
-      closeDlg(d); tplAdvance(sess, plan); afterAttempt(sess, sv); if(kindOf(sess)==="pack") autoPrep();
+      const sv = {id:uid(), t:r.t, m:r.m, p: dnfAll?-1:0, d:Date.now(), s:list, n, ok: st.ok, fail: st.fail.length===n-st.ok && st.fail.length ? st.fail : (st.ok===n?[]:null), cu: st.cu, c: d.querySelector("#mCmt").value||"", over: r.t>lim || undefined, pl:plan, sp: r.sp.length ? r.sp : undefined};
+      pruneCubes(sv); closeDlg(d); tplAdvance(sess, plan); afterAttempt(sess, sv); if(kindOf(sess)==="pack") autoPrep();
     };
     d.querySelector("[data-save]").onclick=()=>save(false);
     d.querySelector("[data-dnf]").onclick=()=>save(true);
     d.querySelector("[data-discard]").onclick=()=>{ if(confirm("Odrzucić to podejście (nie zostanie zapisane)?")){ closeDlg(d); setTimerState("idle"); renderTimerIdle(); } };
-    d.querySelector("[data-resume]").onclick=()=>{ closeDlg(d); if(document.activeElement) document.activeElement.blur(); resumeRun(); };
-    d.onkeydown = e => { if(e.target.closest("[data-resume]")) return; if(e.key==="Enter" && e.target.id!=="mCmt"){ e.preventDefault(); save(false); } else if(e.key==="Enter" && e.target.id==="mCmt"){ e.preventDefault(); save(false); } };
+    d.querySelector("[data-resume]").onclick=()=>{ st.c=d.querySelector("#mCmt").value; TM.run.draft=st; closeDlg(d); if(document.activeElement) document.activeElement.blur(); resumeRun(); };
+    d.onkeydown = e => { if(e.target.closest("[data-resume],[data-c],[data-cu]")) return; if(e.key==="Enter" && e.repeat){ e.preventDefault(); return; } if(e.key==="Enter" && e.target.id!=="mCmt"){ e.preventDefault(); save(false); } else if(e.key==="Enter" && e.target.id==="mCmt"){ e.preventDefault(); save(false); } };
     d.oncancel = e => { e.preventDefault(); };
   };
-  draw(); openDlg(d); setTimeout(()=>{ const o=d.querySelector("#mOk"); o && o.select(); }, 30);
+  d.innerHTML=""; draw(); openDlg(d); setTimeout(()=>{ const o=d.querySelector("#mOk"); o && o.select(); }, 30);
 }
 
 /* ===================== panel boczny: sesje, statystyki, lista ===================== */
@@ -1734,7 +1786,7 @@ function openSolve(sess, sv){
           <label class="small muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="sdDnf" ${sv.p===-1 || (one && r.dnf)?"checked":""}> DNF</label>
         </div>
         ${one && sv.p===-1 ? dnfReasonHtml(sv)+`<div id="sdForg"></div>` : ""}
-        ${(sv.s||[]).length?`<p class="note">Kliknij scramble, żeby oznaczyć kostkę jako nieułożoną (do analizy MBLD).</p>${scrListHtml(sv.s, sv.fail, true, null, solveNames(sv), one ? ()=>featSv(sv) : null)}${one ? placeHtml(sv)+userMemoHtml(sv)+`<div class="row" style="margin-top:6px"><button class="linkbtn" data-um>${sv.um?"Popraw moje memo":"Podaj moje memo"}</button></div>` : ""}`:`<p class="note">Brak zapisanych scrambli tego podejścia.</p>`}`;
+        ${(sv.s||[]).length?`<p class="note">Kliknij scramble, żeby oznaczyć kostkę jako nieułożoną (do analizy MBLD).</p>${scrListHtml(sv.s, sv.fail, true, null, solveNames(sv), s=>featSv({s:[s]}), one ? null : i=>cubeInfoHtml(sv,i))}${one ? placeHtml(sv)+userMemoHtml(sv)+`<div class="row" style="margin-top:6px"><button class="linkbtn" data-um>${sv.um?"Popraw moje memo":"Podaj moje memo"}</button></div>` : ""}`:`<p class="note">Brak zapisanych scrambli tego podejścia.</p>`}`;
     } else {
       const v=val3(sv);
       body = `<div class="bigres ${v===Infinity?"dnf":""}">${v===Infinity?`DNF <span class="muted" style="font-size:20px">(${fmt(sv.t)})</span>`:fmt(v)+(sv.p===2000?"+":"")}</div>
@@ -1757,7 +1809,8 @@ function openSolve(sess, sv){
     drawForg();
     d.querySelectorAll(".one").forEach(fitLine);
     d.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>{ sv.p=+b.dataset.p; saveDB(); anaMark(); renderSide(); renderLast(); draw(); });
-    if(M) d.querySelectorAll(".scrlist li").forEach((li,i)=>{ li.style.cursor="pointer"; li.onclick=()=>{ const f=new Set(sv.fail||[]); f.has(i)?f.delete(i):f.add(i); sv.fail=[...f].sort((a,b)=>a-b); sv.ok=(sv.n||sv.s.length)-sv.fail.length; if(one) setSingle(sv, sv.ok===1); saveDB(); anaMark(); renderSide(); renderLast(); draw(); }; });
+    if(M) d.querySelectorAll(".scrlist li").forEach((li,i)=>{ li.style.cursor="pointer"; li.onclick=e=>{ if(e.target.closest(".cumemo")) return; markCube(sv, i, !(sv.fail||[]).includes(i)); if(one) setSingle(sv, sv.ok===1); else pruneCubes(sv); saveDB(); anaMark(); renderSide(); renderLast(); draw(); }; });
+    d.querySelectorAll("[data-cu]").forEach(b=>b.onclick=()=>openCube(sess, sv, +b.dataset.cu, ()=>{ saveDB(); anaMark(); renderSide(); renderLast(); draw(); }));
     d.querySelector("[data-del]").onclick=()=>{ if(delSolve(sess, sv, true)) closeDlg(d); };
     const an=d.querySelector("[data-ana]"); if(an) an.onclick=()=>{ closeDlg(d); analyzeInAnalyzer(sv); };
     const um=d.querySelector("[data-um]"); if(um) um.onclick=()=>{ closeDlg(d); askMemo(sess, sv, ()=>openSolve(sess, sv)); };
@@ -1767,7 +1820,7 @@ function openSolve(sess, sv){
       sv.t=t; sv.c=d.querySelector("#sdC").value;
       if(one) setSingle(sv, !d.querySelector("#sdDnf").checked);
       else if(M){ const n=Math.max(2,Math.round(+d.querySelector("#sdN").value||sv.n)); const okv=d.querySelector("#sdOk").value; sv.n=n; sv.ok= okv===""?null:Math.max(0,Math.min(n,Math.round(+okv))); sv.p=d.querySelector("#sdDnf").checked?-1:0;
-        if(sv.fail && sv.ok!=null && sv.fail.length!==n-sv.ok) sv.fail=null; }
+        if(sv.fail && sv.ok!=null && sv.fail.length!==n-sv.ok) sv.fail=null; pruneCubes(sv); }
       else { const m=d.querySelector("#sdM").value.trim(); if(m){ const mm=parseTime(m); if(mm==null||Number.isNaN(mm)||mm>t){ toast("Memo musi być krótsze od czasu"); return; } sv.m=mm; } else sv.m=null; }
       saveDB(); anaMark(); renderSide(); renderLast(); closeDlg(d); };
   };
