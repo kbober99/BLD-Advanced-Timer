@@ -300,16 +300,25 @@ var BLD = (function(){
     for(let i=0;i<12;i++){ const x=raw[p], g=GROUP_OF[x]; if(g==='UR'){ clean=true; break; } if(g==='UF') break; p=x; }
     return {home: clean ? raw : swapHome(raw,'UF','UR'), clean};
   }
+  /** memo krawędzi po weak swapie (home z weakHome) z dopełnioną nieparzystą liczbą targetów; tail = co się stało z ostatnim targetem */
+  function memoWeak(home, track){
+    const E=memoType(home,'e',['UF'],track); E.tail='';
+    if(E.letters.length%2){ const last=E.letters[E.letters.length-1];
+      if(last===SOLVED.UR || last===SOLVED.RU){ E.letters.pop(); E.tail = last===SOLVED.UR ? 'skip' : 'flip'; } else { E.letters.push(SOLVED.UR); E.tail='pair'; } }
+    E.segs[0].letters=E.letters.slice(); E.segs[0].parity=false;
+    return E;
+  }
+  /** Solve z memo według zasad MBLD */
+  function solveMbld(st, track){
+    const s=new Solve(st, {noMemo:true}), w=weakHome(st), hc=homeMap(st,'c'), C=memoType(hc,'c',['UFR'],track), E=memoWeak(w.home, track);
+    s.setCorners(C); s.setEdges(hc, C, w.home, E); s.memoswap_pair=''; s.mbld=true; s.weak=w; s.tail=E.tail;
+    if(E.tail==='flip'){ s.flipped_groups.push('UR'); s.flips++; }
+    return s;
+  }
   function analyzeMbld(scramble){
     const base=analyze(scramble); if(!base.ok) return base;
-    const st=scrambleStickers(String(scramble).trim()), s=new Solve(st, {track:true}), w=weakHome(st);
-    const hc=homeMap(st,'c'), C=memoType(hc,'c',['UFR'],true), E=memoType(w.home,'e',['UF'],true);
-    let tail='';
-    if(E.letters.length%2){ const last=E.letters[E.letters.length-1];
-      if(last===SOLVED.UR || last===SOLVED.RU){ E.letters.pop(); tail = last===SOLVED.UR ? 'skip' : 'flip'; } else { E.letters.push(SOLVED.UR); tail='pair'; } }
-    s.findFlips(); s.setCorners(C); s.setEdges(hc, C, w.home, E); s.memoswap_pair='';
-    if(tail==='flip'){ s.flipped_groups.push('UR'); s.flips++; }
-    return Object.assign(features(s), {weak: w.clean ? 'clean' : 'swap', tail});
+    const s=solveMbld(scrambleStickers(String(scramble).trim()), true);
+    return Object.assign(features(s), {weak: s.weak.clean ? 'clean' : 'swap', tail:s.tail});
   }
   /* Sprawdza podane memo naklejka po naklejce, zamiast porównywać je z jednym wzorem: cel włamania jest dowolny.
      Strzał = zamiana bufora z targetem. Dopóki w buforze leży obcy klocek, target jest wymuszony; gdy cykl się zamknie, wybiera zawodnik.
@@ -348,6 +357,10 @@ var BLD = (function(){
      Rozszerzona: memo z floatami, a parity zabiera jeden twist (LTCT). */
   const algsPart = (targets, turned, ltct) => Math.ceil(targets/2) + Math.ceil((turned - (ltct && turned ? 1 : 0))/2);
   function algCounts(s){
+    if(s.mbld){ // memo z multi nie ma floatów ani memoswapu, więc oba sposoby różnią się tylko LTCT
+      const a = ltct => algsPart(s.memorized_edges.length, s.flips, false) + algsPart(s.memorized_corners.length, s.twists, ltct);
+      return {basic:a(false), ext:a(!!s.parity)};
+    }
     const basic = (home, type, main) => { const m=memoType(home, type, [main], false); return {n:m.letters.length, a:algsPart(m.letters.length, inPlace(home, type, [main]).turned.length, false)}; };
     const c = basic(homeMap(s.scrambled,'c'), 'c', 'UFR');
     let he = homeMap(s.scrambled,'e');
@@ -355,9 +368,9 @@ var BLD = (function(){
     return {basic: c.a + basic(he, 'e', 'UF').a,
       ext: algsPart(s.memorized_edges.length, s.flips, false) + algsPart(s.memorized_corners.length, s.twists, !!s.parity)};
   }
-  /** cechy scramblera (generate_scrambles) dla stanu naklejek */
-  function scramblerFeatures(st){
-    const s = new Solve(st);
+  /** cechy scramblera (generate_scrambles) dla stanu naklejek; mbld = według memo z multi (weak swap, bez floatów) */
+  function scramblerFeatures(st, mbld){
+    const s = mbld ? solveMbld(st) : new Solve(st);
     const tw = s.flipped_groups.filter(g=>g.length===3);
     const ltct = (s.parity && tw.length && s.corner_memo_pairs.length) ? tw.map(t=>s.corner_memo_pairs[s.corner_memo_pairs.length-1].slice(-1) + SOLVED[t].toLowerCase()) : [];
     return {
@@ -367,7 +380,8 @@ var BLD = (function(){
       corner_floated: !!s.corner_floated, corner_float_buffers: s.corner_float_buffers.slice(),
       edge_floated: !!s.edge_floated, edge_float_buffers: s.edge_float_buffers.slice(),
       // po memoswapie (parity) „ułożony UF” = na UF stoi klocek z pary swapu (np. biało-czerwony przy UF–UR)
-      uf_solved: !!(s.edge_segments[0] && s.edge_segments[0].solved), ufr_solved: !!(s.corner_segments[0] && s.corner_segments[0].solved),
+      // przy weak swapie klocek UR jest zawsze w cyklu bufora, więc w MBLD liczy się prawdziwe miejsce klocka UF
+      uf_solved: mbld ? st.UF===SOLVED.UF : !!(s.edge_segments[0] && s.edge_segments[0].solved), ufr_solved: !!(s.corner_segments[0] && s.corner_segments[0].solved),
     };
   }
   function matchF(v, f){ if(f==null) return true; if('exact' in f){ return f.exact==null || v===f.exact; }
@@ -375,7 +389,7 @@ var BLD = (function(){
   function checkSet(req, act, logic){ if(!req || !req.length) return true; const s=new Set(act); return logic==='and' ? req.every(x=>s.has(x)) : req.some(x=>s.has(x)); }
   /** spec = {filters:{edges:{...}|null,...}, parity:null|bool, float:null|false|'UFL'.., adv:{...}}; zwraca obiekt cech albo null */
   function scramblerMatch(st, spec){
-    const x = scramblerFeatures(st);
+    const x = scramblerFeatures(st, spec.mbld);
     if(!featuresMatch(x, spec)) return null;
     x.algs = algCounts(x.s);
     x.buf_info = segInfo(x.s);
@@ -421,6 +435,12 @@ var BLD = (function(){
     }
     return true;
   }
+  /** ten sam filtr dla sesji MBLD: liczony według memo z multi, bez warunków na floaty i na bufory, których w multi nie ma */
+  const MBLD_SKIP = ['floats_e','floats_c','buf_tgt_ufl','buf_tgt_ubr','buf_tgt_ubl','buf_tgt_ub','buf_tgt_ur','buf_tgt_ul','buf_alg_ufl','buf_alg_ubr','buf_alg_ubl'];
+  function mbldSpec(spec){
+    const filters=Object.assign({}, spec.filters); for(const k of MBLD_SKIP) delete filters[k];
+    return Object.assign({}, spec, {mbld:true, filters, float:null, floatE:null});
+  }
   function specActive(spec){
     if(!spec) return false;
     if(spec.parity!=null || spec.float!=null || spec.floatE!=null) return true;
@@ -448,7 +468,7 @@ var BLD = (function(){
   /** krawędź, z którą UF zamienia się w memoswapie przy parity z danego bufora rogów ('' = bez memoswapu) */
   function swapPartner(parityBuffer){ const p=(OPTS.swap||{})[parityBuffer]; return p && GROUPS[p] && p!=='UF' ? p : ''; }
   return {SOLVED, KEYS, GROUPS, scrambleStickers, Solve, analyze, analyzeStickers, stickersFromFacelets, features,
-    analyzeMbld, checkMemo,
+    analyzeMbld, checkMemo, memoWeak, mbldSpec, MBLD_SKIP,
     scramblerFeatures, scramblerMatch, featuresMatch, matchF, algsPart, algCounts, memoType, inPlace, faceletsFromHome, stickersFromHome, swapPartner, swapHome, cw, GROUP_OF, BY_LETTER, CORNER_ORDER, EDGE_ORDER, bufferInfo, segInfo, setOptions, specActive, randomMoveScramble, MOVE_RE};
 })();
 if(typeof module!=='undefined') module.exports = BLD;

@@ -357,7 +357,9 @@ function splitsHtml(pl, at, total){
     ${has("first") && has("rep") && !st.some(s=>s.kind==="mix") ? `<p class="note">Pierwsze przejścia razem <b>${fmt(sum("first"))}</b>, powtórki razem <b>${fmt(sum("rep"))}</b>.</p>` : ""}`;
 }
 const wcaLimit = n => Math.min(60, 10*n);
-const filterSig = () => JSON.stringify(filterActive() ? SET.filterSpec : null);
+/** filtr dla sesji MBLD: liczony według memo z multi; null, gdy wyłączony albo zostały w nim same warunki na floaty */
+const mbldFilter = () => { if(!filterActive()) return null; const s=BLD.mbldSpec(SET.filterSpec); return BLD.specActive(s) ? s : null; };
+const filterSig = () => JSON.stringify(filterActive() ? SET.filterSpec : null) + (SET.rot ? "" : "|bez orientacji");
 /** Dopasowuje zestaw scrambli do planu. Scramble trzymają się swojej kostki, a te z usuniętych miejsc przechodzą na nowe,
     więc zmiana planu w trakcie mieszania nie unieważnia już pomieszanych kostek. */
 function syncSet(){
@@ -373,7 +375,7 @@ function syncSet(){
   if(TS.mjob && (TS.mjob.sess!==sess.id || TS.mjob.need!==need)){ cancelJob(TS.mjob); TS.mjob=null; }
   if(need && !TS.mjob){
     TS.mfail="";
-    const job=TS.mjob=genJob({count:need, need, sess:sess.id, spec: filterActive()?SET.filterSpec:null, rot:SET.rot,
+    const job=TS.mjob=genJob({count:need, need, sess:sess.id, spec: mbldFilter(), rot:SET.rot,
       onItems: got => { if(TS.mjob!==job) return; job.need-=got.length; for(const it of got) o.set.push({k:null, s:it.scramble, how:it.how}); syncSet(); },
       onDone: () => { if(TS.mjob!==job) return; TS.mjob=null; if(job.need>0) TS.mfail = job.impossible ? "Filtr scrambli jest sprzeczny: taki scramble nie istnieje." : "Nie znaleziono dość scrambli spełniających filtr. Zmień go w zakładce Scrambler."; renderScramble(); renderScrPanel(); },
       onError: e => { if(TS.mjob!==job) return; TS.mjob=null; TS.mfail="Błąd generatora: "+e; renderScramble(); renderScrPanel(); }});
@@ -485,7 +487,7 @@ function renderScrPanel(){
   const box=$("spnList"), ms=TS.mset; if(!box || !ms || ms.sess!==cur().id) return;
   const plan=planOf(cur()), names=cubeNames(plan), top=box.scrollTop, on=filterActive(); if(names.length!==ms.n) return;
   $("spnN").textContent = TS.mfail || (ms.ready<ms.n ? `generowanie ${ms.ready}/${ms.n}…` : plCubes(ms.n));
-  $("spnFlt").checked=on; $("spnFltTxt").innerHTML=`${on ? esc(filterText()) : "Zaznacz filtr, żeby scramble spełniały warunki ustawione w Scramblerze."} <button class="linkbtn" data-toscr>${on?"zmień w Scramblerze":"otwórz Scrambler"}</button>`;
+  $("spnFlt").checked=on; $("spnFltTxt").innerHTML=`${on ? `Liczone według memo z multi${mbldFilter()?`: ${esc(filterText(true))}`:". Same warunki na floaty nie działają w MBLD, więc scramble są bez filtra"}.` : "Zaznacz filtr, żeby scramble spełniały warunki ustawione w Scramblerze."} <button class="linkbtn" data-toscr>${on?"zmień w Scramblerze":"otwórz Scrambler"}</button>`;
   box.innerHTML=ms.list.map((s,i)=>`<div class="spnrow" style="--h:${packHue(ms.cubes[i].pal,ms.cubes[i].pack)}"><b>${esc(names[i])}</b><span class="spnscr">${s?esc(s):`<span class="muted">…</span>`} ${s?howHtml(ms.how[i]):""}</span>${SET.mbldNet?`<span class="spnnet">${s?netOf(s):""}</span>`:""}</div>`).join("");
   box.scrollTop=top;
 }
@@ -2143,19 +2145,31 @@ function setTimerFilter(on){
     if(isM(cur()) && !dropSetOk()) return false;
     SET.filterSpec=spec; SET.filterUi=collectPreset("timer");
   } else if(isM(cur()) && !dropSetOk()) return false;
-  SET.filterOn=on; saveSet(); TS.scr=null; TS.pool=[]; refill();
-  if(isM(cur())) newMbldSet(); else nextScramble();
+  SET.filterOn=on; saveSet(); renewScrambles();
   renderScrUseNote(); return true;
 }
-/** krótki opis filtra aktywnego w timerze */
-function filterText(){
+/** po zmianie filtra albo orientacji: nowe scramble w timerze; rozpoczęty trening z listy zostaje na swoim scramblu */
+function renewScrambles(){
+  TS.pool=[];
+  if(!TS.train) TS.scr=null;
+  if(isM(cur())){ refill(); newMbldSet(); }
+  else if(TS.scr){ refill(); renderScramble(); }
+  else nextScramble();
+}
+/** losowa orientacja: jedno ustawienie dla listy w Scramblerze, timera 3BLD i MBLD (checkbox w Scramblerze = pole w Ustawieniach) */
+function setRotation(on){
+  if(on!==SET.rot && (!isM(cur()) || dropSetOk())){ SET.rot=on; saveSet(); renewScrambles(); }
+  $("sRot").checked=SET.rot; $("setRot").value=SET.rot?"1":"0";
+}
+/** krótki opis filtra aktywnego w timerze; mbld = bez warunków pomijanych w MBLD */
+function filterText(mbld){
   const u=SET.filterUi; if(!filterActive() || !u) return "";
   const out=[], yes=v=>v===true?"tak":v===false?"nie":v;
-  for(const f of FILTERS){ const x=(u.filters||{})[f.id]; if(!x || x.mode==="any") continue;
+  for(const f of FILTERS){ const x=(u.filters||{})[f.id]; if(!x || x.mode==="any" || (mbld && BLD.MBLD_SKIP.includes(f.id))) continue;
     const side=FILTERS_EDGE.includes(f) ? " kr." : FILTERS_CORNER.includes(f) ? " rogów" : "", has=v=>v!=null && v!=="";
     const val=x.mode==="exact" ? (has(x.exact)?x.exact:"") : has(x.min)&&has(x.max) ? `${x.min}–${x.max}` : has(x.min) ? `min. ${x.min}` : has(x.max) ? `maks. ${x.max}` : "";
     if(val!=="") out.push(`${f.label}${side}: ${val}`); }
-  for(const [k,l] of [["parity","Parity"],["floatFilterE","Float kr."],["floatFilter","Float rogów"],["bufferEdge","Bufor kr."],["bufferCorner","Bufor rogów"]]) if(u[k]!=null && u[k]!=="any") out.push(`${l}: ${yes(u[k])}`);
+  for(const [k,l] of [["parity","Parity"],["floatFilterE","Float kr."],["floatFilter","Float rogów"],["bufferEdge","Bufor kr."],["bufferCorner","Bufor rogów"]]) if(!(mbld && k.startsWith("float")) && u[k]!=null && u[k]!=="any") out.push(`${l}: ${yes(u[k])}`);
   for(const a of ADV){ const v=(u.adv||{})[a.id]||[]; if(v.length) out.push(`${a.label}: ${v.slice(0,6).join(", ")}${v.length>6?` i ${v.length-6} więcej`:""}`); }
   return out.join(" · ");
 }
@@ -2163,7 +2177,7 @@ function renderScrUseNote(){
   const on=filterActive();
   $("sUse").textContent = on ? "Wyłącz filtr w timerze" : "Użyj filtra w timerze";
   $("sUse").classList.toggle("primary", on);
-  $("sUseNote").textContent = on ? "Filtr jest aktywny w timerze (3BLD i MBLD): każdy kolejny scramble spełnia filtry zapisane w chwili włączenia. Żeby zmienić filtr, wyłącz i włącz go ponownie." : "";
+  $("sUseNote").textContent = on ? "Filtr jest aktywny w timerze (3BLD i MBLD): każdy kolejny scramble spełnia filtry zapisane w chwili włączenia. W sesjach MBLD liczy się memo z multi (weak swap, bez floatów), a warunki na floaty i dodatkowe bufory są pomijane. Lista poniżej liczy jak w 3BLD. Żeby zmienić filtr, wyłącz i włącz go ponownie." : "";
 }
 
 /* ===================== widoki ===================== */
@@ -2202,7 +2216,8 @@ function bindSettings(){
   on("setUpdate", v=>SET.update=v);
   on("setSplit", v=>SET.split=v==="1");
   on("setHide", v=>SET.hideUi=v==="1");
-  on("setRot", v=>{ SET.rot=v==="1"; $("sRot").checked=SET.rot; TS.pool=[]; refill(); });
+  on("setRot", v=>setRotation(v==="1"));
+  $("sRot").addEventListener("change", ()=>setRotation($("sRot").checked));
   on("setReveal", v=>{ SET.reveal=v==="1"; renderLast(); });
   on("setPostDlg", v=>SET.postDlg=v==="1"); on("setPrep", v=>SET.mbldPrep=v==="1"); on("setStage", v=>SET.mbldStage=v==="1");
   on("setShowNet", v=>{ SET.showNet=v==="1"; applyWidgets(); }); on("setShowHist", v=>{ SET.showHist=v==="1"; applyWidgets(); });
