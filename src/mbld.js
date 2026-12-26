@@ -6,11 +6,12 @@
    plan  = {blocks:[{id,pal,pack,from,to}], memo:[id…], exec:[id…], cuts?}
    cuts  = {m, e, x}: gdzie w próbie naciskasz spację. m / x = numery kafelków memo / układania, po których jest znacznik (true = po każdym),
            e = znacznik na końcu memo. Brak cuts = domyślne znaczniki typu sesji.
+   tpl   = {n, passes, cut:"pass"|"memo", order:"seq"|"rand"|"same", packs:[[pal,pack]…], at}: wzorzec sesji Paczka, at = klucz miejsca następnej próby
    Plan wskazuje miejsca przez identyfikatory (pałac, paczka, numer kostki), nie przez kopie danych,
    więc ponowne wczytanie pliku nie psuje układów ani zapisanych prób. */
 var MB = (function(){
   "use strict";
-  const MAX_CUBES = 100, PACK = 10, NONE = "-", UNCL = "x";
+  const MAX_CUBES = 100, MAX_PASSES = 10, PACK = 10, NONE = "-", UNCL = "x";
   const norm = t => String(t??"").trim().toLowerCase().replace(/ł/g,"l").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\s+/g," ");
   const text = v => v==null ? "" : String(v).trim().replace(/\s+/g," ");
 
@@ -287,6 +288,40 @@ var MB = (function(){
     return sortBlocks(plan,data);
   }
 
+  /* ---------- wzorzec sesji: ta sama próba w kolejnych miejscach pałacu ---------- */
+  const clampInt = (v, max, def) => Math.max(1, Math.min(max, Math.round(+v)||def));
+  function normTpl(t){
+    if(!t || typeof t!=="object" || !Array.isArray(t.packs)) return null;
+    return {n:clampInt(t.n,MAX_CUBES,5), passes:clampInt(t.passes,MAX_PASSES,1), cut:t.cut==="memo"?"memo":"pass", order:["rand","same"].includes(t.order)?t.order:"seq",
+      packs:t.packs.filter(x=>Array.isArray(x) && x.length===2).map(x=>x.map(String)), at:t.at==null ? null : String(t.at)};
+  }
+  /** Miejsca na n kostek w kolejności pałacu: [{k, blocks:[{pal,pack,from,to}]}]. Miejsce mieści się w jednej paczce, a reszta paczki,
+      która nie starcza na całą próbę, odpada. Gdy n jest większe od każdej paczki, próba bierze kostki z kolejnych paczek. */
+  function places(tpl, data){
+    const want=new Set(tpl.packs.map(x=>x.join(":"))), n=tpl.n, out=[];
+    const list=palaces(data).flatMap(p=>p.packs.filter(k=>want.has(`${p.id}:${k.id}`)).map(k=>({pal:p.id, pack:k.id, len:k.cubes.length})));
+    const push=blocks=>out.push({k:keyOf(blocks[0].pal,blocks[0].pack,blocks[0].from), blocks});
+    if(list.some(x=>x.len>=n)){ for(const {pal,pack,len} of list) for(let c=1;c+n-1<=len;c+=n) push([{pal,pack,from:c,to:c+n-1}]); return out; }
+    let part=[], need=n;
+    for(const {pal,pack,len} of list) for(let c=1;c<=len;){ const s=Math.min(need,len-c+1); part.push({pal,pack,from:c,to:c+s-1}); c+=s; need-=s; if(!need){ push(part); part=[]; need=n; } }
+    return out;
+  }
+  function tplPlan(tpl, place){
+    const blocks=place.blocks.map((b,i)=>({id:"b"+(i+1), ...b})), ids=blocks.map(b=>b.id), pass=Array.from({length:tpl.passes},(_,i)=>i);
+    return {blocks, memo:pass.flatMap(()=>ids), exec:[...ids], cuts:{m:tpl.cut==="pass" ? pass.slice(1).map(i=>i*ids.length-1) : [], e:true, x:[]}};
+  }
+  /** miejsce po bieżącym; losowe nigdy nie powtarza się od razu */
+  function nextPlace(tpl, list){
+    const i=list.findIndex(p=>p.k===tpl.at); if(i<0) return list[0];
+    if(tpl.order==="same" || list.length<2) return list[i];
+    return list[(i+(tpl.order==="rand" ? 1+Math.floor(Math.random()*(list.length-1)) : 1))%list.length];
+  }
+  function adoptTpl(tpl, data){ // jak adoptPlan: litery bez pałacu przechodzą na pierwszy wczytany pałac
+    const first=data.palaces.find(p=>!p.un); if(!first) return;
+    tpl.packs=tpl.packs.flatMap(([pal,pack])=>pal!==NONE ? [[pal,pack]] : first.packs.some(k=>k.id===pack) ? [[first.id,pack]] : []);
+    if(tpl.at && tpl.at.startsWith(NONE+":")) tpl.at=first.id+tpl.at.slice(NONE.length);
+  }
+
   /* ---------- nazwy ---------- */
   const packName = (pal, pack) => pal===UNCL ? `Z${pack}` : pack;
   /** krótka nazwa paczki; multi = w próbie jest więcej niż jeden pałac */
@@ -311,6 +346,6 @@ var MB = (function(){
     return out;
   }
 
-  return {MAX_CUBES, story, NONE, UNCL, readXlsx, buildData, importXlsx, summary, palaces, palaceOf, packOf, roomsOf, size, count, blockOf, copy, cubes, normPlan, freeRanges,
+  return {MAX_CUBES, MAX_PASSES, normTpl, places, tplPlan, nextPlace, adoptTpl, story, NONE, UNCL, readXlsx, buildData, importXlsx, summary, palaces, palaceOf, packOf, roomsOf, size, count, blockOf, copy, cubes, normPlan, freeRanges,
     addBlock, removeBlock, removePass, setRange, splitBlock, setCount, makePlan, singlePlan, adoptPlan, copyCuts, cutFlags, insertIds, setOrder, dropRepeats, setCut, stages, blockName, rangeName, isMulti, cubeName};
 })();

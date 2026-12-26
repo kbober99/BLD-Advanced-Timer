@@ -310,6 +310,7 @@ function printList(list, title, names, note){
 
 /* ===================== MBLD: typy sesji, plan próby, zestaw scrambli =====================
    sess.opts = {n, kind, plan, set}: kind = typ sesji, plan = patrz mbld.js, set = [{k,s,how}] scramble przypięte do miejsc w pałacu.
+   sess.opts.tpl = wzorzec sesji Paczka (patrz mbld.js): po każdej próbie plan powstaje z niego od nowa w następnym miejscu pałacu.
    DB.palace = wczytane pałace i pary (patrz mbld.js), DB.layouts = [{id,name,…plan}] zapisane układy.
    Próba (poza Single): sv.pl = plan ze znacznikami spacji, sv.sp = [ms od startu…] kolejnych naciśnięć w trakcie; ostatni etap kończy się na sv.t. */
 const KINDS = {
@@ -324,13 +325,33 @@ const plCubes = n => pl(n,"kostka","kostki","kostek"), plPacks = n => pl(n,"pacz
 function normMbld(){ // po wczytaniu danych lub zmianie pałacu: napraw plany i układy
   if(!Array.isArray(DB.layouts)) DB.layouts=[];
   DB.layouts=DB.layouts.map(l=>{ const p=l && MB.normPlan(l, DB.palace); return p && {id:String(l.id||uid()), name:String(l.name||"układ"), ...p}; }).filter(Boolean);
-  for(const s of DB.sessions) if(isM(s)){ s.opts=s.opts||{}; if(s.opts.plan){ const p=MB.normPlan(s.opts.plan, DB.palace); if(p) s.opts.plan=p; else delete s.opts.plan; } if(!Array.isArray(s.opts.set)) delete s.opts.set; }
+  for(const s of DB.sessions) if(isM(s)){ s.opts=s.opts||{}; if(s.opts.plan){ const p=MB.normPlan(s.opts.plan, DB.palace); if(p) s.opts.plan=p; else delete s.opts.plan; } if(s.opts.tpl){ const t=MB.normTpl(s.opts.tpl); if(t) s.opts.tpl=t; else delete s.opts.tpl; } if(!Array.isArray(s.opts.set)) delete s.opts.set; }
 }
 function planOf(sess){
   const o=sess.opts;
   if(isSingle(sess) && o.plan && MB.count(o.plan)!==1){ const c=MB.cubes(o.plan)[0]; o.plan=MB.singlePlan(c.pal,c.pack,c.c); }
+  if(!o.plan && tplOf(sess)) o.plan=tplPlanOf(sess);
   if(!o.plan) o.plan=MB.makePlan(DB.palace, isSingle(sess) ? 1 : o.n||(KINDS[kindOf(sess)]||KINDS.pack).n);
   return o.plan;
+}
+/* ---- wzorzec sesji Paczka ---- */
+const tplPlaces = t => MB.places(t, DB.palace);
+/** wzorzec, którego można teraz użyć; null także wtedy, gdy jego paczek nie ma we wczytanym pałacu */
+const tplOf = sess => { const t=kindOf(sess)==="pack" && sess.opts.tpl; return t && tplPlaces(t).length ? t : null; };
+const tplPlace = t => { const a=tplPlaces(t); return a.find(p=>p.k===t.at) || a[0]; };
+const tplPlanOf = sess => { const t=sess.opts.tpl; return MB.tplPlan(t, tplPlace(t)); };
+const planSig = (sess, p) => layShape(p)+JSON.stringify(MB.stages(p, cutsOf(sess,p)).map(s=>s.length));
+/** czy tę jedną próbę zmieniono względem wzorca */
+const tplChanged = sess => planSig(sess, planOf(sess))!==planSig(sess, tplPlanOf(sess));
+const placeName = (blocks, multi) => blocks.map(b=>chipName(b,multi)).join(" + ");
+const tplMulti = t => new Set(tplPlaces(t).flatMap(p=>p.blocks.map(b=>b.pal))).size>1;
+const tplText = t => `${plCubes(t.n)} · ${pl(t.passes,"przejście","przejścia","przejść")} memo · spacja ${t.cut==="pass" && t.passes>1 ? "po każdym przejściu" : "po memo"}`;
+/** Po zapisanej próbie: kolejne miejsce. Gdy próba była wyjątkiem w zupełnie innym miejscu, to z wzorca dalej czeka. */
+function tplAdvance(sess, done){
+  const t=tplOf(sess); if(!t) return;
+  const here=tplPlace(t), was=new Set(MB.cubes(done).map(c=>c.k)); t.at=here.k;
+  if(MB.cubes(MB.tplPlan(t,here)).some(c=>was.has(c.k))) t.at=MB.nextPlace(t, tplPlaces(t)).k;
+  sess.opts.plan=tplPlanOf(sess);
 }
 /* ---- znaczniki spacji i etapy próby ---- */
 const defCuts = sess => ({m: SET.split && kindOf(sess)==="pack" ? true : [], e:!!SET.split, x:[]}); // paczka: po każdym przejściu, reszta: po memo
@@ -414,7 +435,7 @@ function renderMbldBar(sess, el){ // środek paska scrambla w sesji MBLD
     el.className="scrtext one"; el.textContent=ms.list[0]; fitLine(el); renderNet(ms.list[0]); return;
   }
   el.className="scrtext muted";
-  el.innerHTML=`<div class="mbsum"><span>Memo: <b>${esc(orderText(plan,plan.memo))}</b></span><span>Układanie: <b>${esc(orderText(plan,plan.exec))}</b></span><span>Etapy: <b>${MB.stages(plan,cutsOf(sess,plan)).length}</b></span></div>`;
+  el.innerHTML=`<div class="mbsum"><span>Memo: <b>${esc(orderText(plan,plan.memo))}</b></span><span>Układanie: <b>${esc(orderText(plan,plan.exec))}</b></span><span>Etapy: <b>${MB.stages(plan,cutsOf(sess,plan)).length}</b></span>${tplOf(sess)?`<span>${tplChanged(sess) ? "Próba zmieniona, następna wróci do wzorca" : `Wzorzec: ${esc(tplText(tplOf(sess)))}`}</span>`:""}</div>`;
 }
 
 /* ---- pałac: wczytywanie pliku ---- */
@@ -423,8 +444,10 @@ async function importPalace(file){
     if(file.size>30e6) throw new Error("plik jest za duży");
     const first=!DB.palace, {data,warn}=await MB.importXlsx(await file.arrayBuffer(), DB.palace, file.name);
     data.warn=warn; DB.palace=data;
-    if(first){ for(const p of [...DB.layouts, ...DB.sessions.filter(isM).map(s=>s.opts.plan)]) if(p) MB.adoptPlan(p, data); }
-    normMbld(); PR.pal=null; saveDB(); if(isM(cur())) syncSet(); renderPrep(); renderPalaceInfo();
+    if(first){ for(const p of [...DB.layouts, ...DB.sessions.filter(isM).map(s=>s.opts.plan)]) if(p) MB.adoptPlan(p, data); for(const s of DB.sessions) if(isM(s) && s.opts.tpl) MB.adoptTpl(s.opts.tpl, data); }
+    normMbld(); PR.pal=null;
+    for(const s of DB.sessions){ const t=tplOf(s); if(t && !tplPlaces(t).some(p=>p.k===t.at)){ t.at=tplPlace(t).k; s.opts.plan=tplPlanOf(s); } } // miejsca następnej próby nie ma w nowym pliku
+    saveDB(); if(isM(cur())) syncSet(); renderPrep(); renderNext(); renderPalaceInfo();
     const s=MB.summary(data); toast(`Wczytano: ${s.map(p=>p.name).join(", ")||"brak pałaców"} · pary liter: ${Object.keys(data.pairs).length}${warn.length?` · uwagi: ${warn.length} (Ustawienia → Pałace pamięci)`:""}`, 6000);
     return true;
   }catch(e){ toast(`${file.name}: nie udało się wczytać, ${e.message}`, 6000); return false; }
@@ -443,11 +466,14 @@ function renderPalaceInfo(){
 const PR = {pal:null, sel:null, noClick:false, tip:null};
 /** po wejściu do sesji: ekran przygotowania, jeśli typ sesji go potrzebuje */
 function autoPrep(){ if(SET.mbldPrep && ["pack","big"].includes(kindOf(cur()))) openPrep(); }
-function openPrep(){
+function openPrep(full){
   const sess=cur(), d=$("dlgPrep"); if(!isM(sess) || TM.st==="running") return;
+  const tpl=tplOf(sess); if(tpl && full!==true) return openNext();
   const one=isSingle(sess), plan=planOf(sess); PR.pal=plan.blocks[0].pal; PR.sel=PR.tip=null;
   if(!TS.mset || TS.mset.sess!==sess.id) syncSet();
-  d.innerHTML=`<div class="dlghead"><div><div class="small muted">MBLD${kindOf(sess)?` · ${KINDS[kindOf(sess)].name}`:""} · ${esc(sess.name)}</div><h3>${one?"Wybierz kostkę":"Przygotuj próbę"}</h3></div><button data-x title="Zamknij">✕</button></div>
+  d.innerHTML=`<div class="dlghead"><div><div class="small muted">MBLD${kindOf(sess)?` · ${KINDS[kindOf(sess)].name}`:""} · ${esc(sess.name)}</div><h3>${one?"Wybierz kostkę":tpl?"Zmień tę próbę":"Przygotuj próbę"}</h3></div><button data-x title="Zamknij">✕</button></div>
+    ${tpl?`<p class="note">Zmiany dotyczą tylko tej próby. Następna będzie znowu według wzorca. <button class="linkbtn" data-back>wróć do wzorca</button></p>`
+      :kindOf(sess)==="pack"?`<p class="note">Każda próba ma wyglądać tak samo? <button data-tpl>Ustaw wzorzec sesji</button></p>`:""}
     ${one?"":`<div class="prbar"><span class="prcount"><button data-n="-1" aria-label="Mniej kostek">−</button><input type="number" id="prN" min="1" max="${MB.MAX_CUBES}" aria-label="Liczba kostek"><button data-n="1" aria-label="Więcej kostek">+</button></span><span id="prInfo" class="small muted"></span><div class="prlay" id="prLay"></div></div>`}
     <div class="prhead"><h4>${one?"Miejsce w pałacu":"Paczki"}</h4><span id="prTabs" class="seg"></span><span class="spacer"></span><button class="linkbtn" data-pal></button></div>
     <div id="prCards" class="prcards"></div>
@@ -456,6 +482,74 @@ function openPrep(){
     <div id="prPop" class="prpop hidden"></div>
     <div class="dlgfoot"><span class="small muted" style="flex:1">${one?"":"Paczki przeciągasz do rzędów kolejności. Kliknięcie paczki w rzędzie otwiera zakres kostek i powtórki, a kliknięcie między paczkami wstawia spację."}</span><button data-ok class="primary">Gotowe (Enter)</button></div>`;
   renderPrep(); openDlg(d); d.querySelector("[data-ok]").focus(); d.scrollTop=0;
+}
+/* ---- krótki ekran sesji z wzorcem ---- */
+function openNext(){
+  const sess=cur(), d=$("dlgPrep");
+  if(!TS.mset || TS.mset.sess!==sess.id) syncSet();
+  d.innerHTML=`<div class="dlghead"><div><div class="small muted">MBLD · ${KINDS.pack.name} · ${esc(sess.name)}</div><h3 id="nxName" class="nxname"></h3></div><button data-x title="Zamknij">✕</button></div>
+    <div id="nxInfo"></div>
+    <div id="nxPlaces"></div>
+    <div class="dlgfoot"><button data-full>Zmień tę próbę</button><button data-tpl>Wzorzec sesji</button><span class="spacer"></span><button data-ok class="primary">Gotowe (Enter)</button></div>`;
+  renderNext(); openDlg(d); d.querySelector("[data-ok]").focus({preventScroll:true}); d.scrollTop=0;
+}
+function renderNext(){
+  if(!$("nxPlaces")) return;
+  const sess=cur(), t=tplOf(sess); if(!t) return openPrep(true); // np. po wczytaniu pałacu bez tych paczek
+  const plan=planOf(sess), here=tplPlace(t), changed=tplChanged(sess), multi=tplMulti(t), list=tplPlaces(t), d=$("dlgPrep");
+  $("nxName").textContent=`${changed?"Ta próba":"Następna"}: ${placeName(plan.blocks, multi || MB.isMulti(plan))}`;
+  $("nxInfo").innerHTML = changed ? `<p class="note">Próba zmieniona tylko tym razem. Według wzorca: ${esc(placeName(here.blocks,multi))}, ${esc(tplText(t))}. <button class="linkbtn" data-back>wróć do wzorca</button></p>` : `<p class="note">${esc(tplText(t))}</p>`;
+  $("nxPlaces").innerHTML=MB.palaces(DB.palace).map(p=>{ const mine=list.filter(x=>x.blocks[0].pal===p.id); if(!mine.length) return "";
+    return `${p.virtual?"":`<div class="prhead"><h4>${esc(p.name)}</h4></div>`}<div class="nxgrid">${mine.map(x=>{ const on=!changed && x===list.find(y=>y.k===here.k); return `<button class="nxtile${on?" on":""}" style="--h:${packHue(x.blocks[0].pal,x.blocks[0].pack)}" data-place="${esc(x.k)}" aria-pressed="${on}">${esc(placeName(x.blocks,false))}</button>`; }).join("")}</div>`; }).join("");
+  if(d.open && (!document.activeElement || document.activeElement===document.body)) d.querySelector("[data-ok]").focus({preventScroll:true});
+}
+function toTemplate(k){ // próba według wzorca, opcjonalnie w innym miejscu
+  const o=cur().opts; if(k) o.tpl.at=k; o.plan=tplPlanOf(cur()); syncSet(); openNext();
+}
+/* ---- ustawienia wzorca ---- */
+function openTpl(){
+  const sess=cur(), d=$("dlgTpl"), plan=planOf(sess), old=sess.opts.tpl, all=MB.palaces(DB.palace), first=plan.blocks[0];
+  const home=all.find(p=>p.id===first.pal)||all[0], has=new Set(all.flatMap(p=>p.packs.map(k=>`${p.id}:${k.id}`)));
+  // bez wzorca: podpowiedź z obecnego planu i wszystkie paczki jego pałacu
+  const t=old ? {...old, packs:old.packs.filter(x=>has.has(x.join(":")))} : {n:MB.count(plan), passes:Math.min(MB.MAX_PASSES, Math.max(...plan.blocks.map(b=>plan.memo.filter(x=>x===b.id).length))), cut:"pass", order:"seq",
+    packs:home.packs.map(k=>[home.id,k.id]), at:`${first.pal}:${first.pack}:${first.from}`};
+  const opt=(v,list)=>list.map(([k,l])=>`<option value="${k}" ${k===v?"selected":""}>${l}</option>`).join(""), q=s=>d.querySelector(s);
+  d.innerHTML=`<div class="dlghead"><div><div class="small muted">${esc(sess.name)}</div><h3>Wzorzec sesji</h3></div><button data-x title="Zamknij">✕</button></div>
+    <div class="tplrow"><label class="ctl">Kostki w próbie <input type="number" id="tpN" min="1" max="${MB.MAX_CUBES}" value="${t.n}"></label>
+      <label class="ctl">Przejścia memo <input type="number" id="tpP" min="1" max="${MB.MAX_PASSES}" value="${t.passes}"></label>
+      <label class="ctl">Spacja <select id="tpC">${opt(t.cut,[["pass","po każdym przejściu"],["memo","tylko po memo"]])}</select></label>
+      <label class="ctl">Miejsca w pałacu <select id="tpO">${opt(t.order,[["seq","po kolei"],["rand","losowo"],["same","stale to samo"]])}</select></label></div>
+    <div id="tpPacks"></div>
+    <div id="tpSum" class="tplsum"></div>
+    <div class="dlgfoot">${old?`<button data-del class="danger">Usuń wzorzec</button>`:""}<span class="spacer"></span><button data-x>Anuluj</button><button data-save class="primary">Zapisz (Enter)</button></div>`;
+  const on=(p,k)=>t.packs.some(x=>x[0]===p && x[1]===k);
+  const draw=()=>{
+    $("tpPacks").innerHTML=all.map((p,i)=>`<div class="prhead"><h4>${p.virtual?"Paczki":esc(p.name)}</h4><button class="linkbtn" data-all="${i}">${p.packs.every(k=>on(p.id,k.id))?"odznacz wszystkie":"zaznacz wszystkie"}</button></div>
+      <div class="nxgrid">${p.packs.map((k,j)=>`<button class="nxtile${on(p.id,k.id)?" on":""}" style="--h:${packHue(p.id,k.id)}" data-pk="${i}:${j}" aria-pressed="${on(p.id,k.id)}">${esc(MB.blockName({pal:p.id,pack:k.id},false))}</button>`).join("")}</div>`).join("");
+    const a=tplPlaces(t), multi=tplMulti(t), nm=a.map(x=>placeName(x.blocks,multi)); q("[data-save]").disabled=!a.length;
+    if(!a.length){ $("tpSum").innerHTML=`<p class="note warn">${t.packs.length ? `W wybranych paczkach nie ma miejsca na ${plCubes(t.n)}.` : "Wybierz przynajmniej jedną paczkę."}</p>`; return; }
+    const start=a.find(x=>x.k===t.at)||a[0], p=MB.tplPlan(t,start), used=a.reduce((s,x)=>s+x.blocks.reduce((z,b)=>z+MB.size(b),0),0), total=all.reduce((s,x)=>s+x.packs.reduce((z,k)=>z+(on(x.id,k.id)?k.cubes.length:0),0),0);
+    $("tpSum").innerHTML=`<div class="prhead"><h4>Etapy próby</h4></div><ol class="prstages">${stagesOf(p,p.cuts).map(s=>`<li>${esc(s.name)}</li>`).join("")}</ol>
+      <div class="prhead"><h4>Miejsca (${a.length})</h4></div><div class="small">${esc(nm.slice(0,8).join(" · "))}${nm.length>8?` … ${esc(nm[nm.length-1])}`:""}</div>
+      ${used<total?`<p class="note">Poza wzorcem zostaje ${plCubes(total-used)}, bo nie starcza ich na całą próbę.</p>`:""}`;
+  };
+  const save=()=>{
+    if(!tplPlaces(t).length) return;
+    t.at=tplPlace(t).k; sess.opts.tpl=MB.normTpl(t); sess.opts.plan=tplPlanOf(sess); syncSet(); closeDlg(d); openNext();
+  };
+  d.oninput=e=>{ const v=Math.round(+e.target.value), id=e.target.id;
+    if(id==="tpN" && v>=1) t.n=Math.min(MB.MAX_CUBES,v); if(id==="tpP" && v>=1) t.passes=Math.min(MB.MAX_PASSES,v);
+    if(id==="tpC") t.cut=e.target.value; if(id==="tpO") t.order=e.target.value; draw(); };
+  d.onchange=()=>{ $("tpN").value=t.n; $("tpP").value=t.passes; };
+  d.onclick=e=>{ const x=s=>e.target.closest(s); let b;
+    if(x("[data-x]")) return closeDlg(d);
+    if(x("[data-save]")) return save();
+    if(x("[data-del]")){ if(!confirm("Usunąć wzorzec tej sesji? Zapisane próby zostaną.")) return; delete sess.opts.tpl; saveDB(); renderScramble(); closeDlg(d); return openPrep(true); }
+    if(b=x("[data-all]")){ const p=all[+b.dataset.all], full=p.packs.every(k=>on(p.id,k.id)), i=b.dataset.all; t.packs=t.packs.filter(z=>z[0]!==p.id); if(!full) t.packs.push(...p.packs.map(k=>[p.id,k.id])); draw(); return q(`[data-all="${i}"]`).focus(); }
+    if(b=x("[data-pk]")){ const at=b.dataset.pk, [i,j]=at.split(":"), p=all[+i], k=p.packs[+j]; if(on(p.id,k.id)) t.packs=t.packs.filter(z=>!(z[0]===p.id && z[1]===k.id)); else t.packs.push([p.id,k.id]); draw(); q(`[data-pk="${at}"]`).focus(); } };
+  d.onkeydown=e=>{ if(e.key==="Enter" && !e.target.closest("[data-x],[data-del],[data-all]")){ e.preventDefault(); save(); } };
+  d.onclose=()=>{ d.innerHTML=""; };
+  draw(); openDlg(d); $("tpN").select();
 }
 function prepChanged(){ syncSet(); renderPrep(); }
 function renderPrep(){
@@ -657,6 +751,10 @@ function bindPrep(){
     const t=e.target, q=s=>t.closest(s), plan=planOf(cur()); let x;
     if(q("#prPop")) return;
     if(q("[data-x],[data-ok]")) return closeDlg(d);
+    if(q("[data-full]")) return openPrep(true);
+    if(q("[data-tpl]")) return openTpl();
+    if(q("[data-back]")) return toTemplate();
+    if(x=q("[data-place]")) return toTemplate(x.dataset.place);
     if(x=q("[data-n]")){ MB.setCount(plan,DB.palace,MB.count(plan)+(+x.dataset.n),PR.pal); return prepChanged(); }
     if(x=q("[data-tab]")){ PR.pal=x.dataset.tab; PR.tip=null; return renderPrep(); }
     if(q("[data-pal]")) return pickPalaceFile();
@@ -798,12 +896,13 @@ function createMbldSession(fid){
   d.innerHTML=`<div class="dlghead"><div><h3>Nowa sesja MBLD</h3></div><button data-x>✕</button></div>
     ${Object.entries(KINDS).map(([k,v])=>`<label class="trchoice"><input type="radio" name="mbKind" value="${k}" ${k===kind?"checked":""}> <b>${v.name}</b> <span class="small muted">${v.note}</span></label>`).join("")}
     <label class="ctl" style="margin-top:12px">Nazwa <input type="text" id="mbName" maxlength="80"></label>
+    <label class="tog" id="mbTplBox" style="margin-top:10px"><input type="checkbox" id="mbTpl" checked><span>Ustaw wzorzec: każda próba wygląda tak samo, zmienia się tylko miejsce w pałacu</span></label>
     <p class="note" id="mbWhere"></p>
     <div class="dlgfoot"><button data-x2>Anuluj</button><button data-ok class="primary">Utwórz</button></div>`;
-  const q=s=>d.querySelector(s), upd=()=>{ if(!typed) q("#mbName").value=`${KINDS[kind].name} ${count(kind)}`; const f=foldById(fid) || DB.folders.find(x=>x.event==="333mbf" && x.kind===kind); q("#mbWhere").textContent=`Trafi do folderu „${f?f.name:KINDS[kind].name}”. Możesz ją potem przenieść, typ zostaje.`; };
+  const q=s=>d.querySelector(s), upd=()=>{ q("#mbTplBox").classList.toggle("hidden", kind!=="pack"); if(!typed) q("#mbName").value=`${KINDS[kind].name} ${count(kind)}`; const f=foldById(fid) || DB.folders.find(x=>x.event==="333mbf" && x.kind===kind); q("#mbWhere").textContent=`Trafi do folderu „${f?f.name:KINDS[kind].name}”. Możesz ją potem przenieść, typ zostaje.`; };
   d.querySelectorAll("[name=mbKind]").forEach(r=>r.onchange=()=>{ kind=r.value; upd(); });
   q("#mbName").oninput=()=>{ typed=true; }; q("[data-x]").onclick=q("[data-x2]").onclick=()=>closeDlg(d);
-  const ok=()=>{ const s=newSession(q("#mbName").value.trim()||KINDS[kind].name, "333mbf"); s.opts={n:KINDS[kind].n, kind}; s.fid=fid||kindFolder(kind).id; closeDlg(d); DB.sessions.push(s); enterSession(s.id); anaMark(); };
+  const ok=()=>{ const tpl=kind==="pack" && q("#mbTpl").checked, s=newSession(q("#mbName").value.trim()||KINDS[kind].name, "333mbf"); s.opts={n:KINDS[kind].n, kind}; s.fid=fid||kindFolder(kind).id; closeDlg(d); DB.sessions.push(s); enterSession(s.id); anaMark(); if(tpl) openTpl(); };
   q("[data-ok]").onclick=ok;
   d.onkeydown=e=>{ if(e.key==="Enter" && !["BUTTON"].includes(e.target.tagName)){ e.preventDefault(); ok(); } };
   d.onclose=()=>{ d.onkeydown=null; d.onclose=null; };
@@ -1232,7 +1331,7 @@ function openMbldResult(r){
     d.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{ const i=+b.dataset.c; st.fail.has(i)?st.fail.delete(i):st.fail.add(i); st.ok=n-st.fail.size; draw(); });
     const save = (dnfAll) => {
       const sv = {id:uid(), t:r.t, m:r.m, p: dnfAll?-1:0, d:Date.now(), s:list, n, ok: st.ok, fail: st.fail.size===n-st.ok && st.fail.size ? [...st.fail].sort((a,b)=>a-b) : (st.ok===n?[]:null), c: d.querySelector("#mCmt").value||"", over: r.t>lim || undefined, pl:plan, sp: r.sp.length ? r.sp : undefined};
-      closeDlg(d); afterAttempt(sess, sv); if(kindOf(sess)==="pack") autoPrep();
+      closeDlg(d); tplAdvance(sess, plan); afterAttempt(sess, sv); if(kindOf(sess)==="pack") autoPrep();
     };
     d.querySelector("[data-save]").onclick=()=>save(false);
     d.querySelector("[data-dnf]").onclick=()=>save(true);
@@ -2307,7 +2406,7 @@ async function boot(){
   $("sessKind").onchange = () => { const s=cur(), k=$("sessKind").value;
     if(k==="single" && s.solves.some(x=>(x.n||(x.s||[]).length)!==1)){ toast("Ta sesja ma próby na więcej kostek, więc nie może być typu Single"); renderSessOpts(); return; }
     if(k) s.opts.kind=k; else delete s.opts.kind; syncSet(); renderAllTimer(); };
-  $("mbldPrep").onclick = openPrep;
+  $("mbldPrep").onclick = ()=>openPrep();
   $("mbldShow").onclick = openScrPanel;
   $("mbldNew").onclick = () => { if(dropSetOk()) newMbldSet(); };
   // scrambler

@@ -433,6 +433,12 @@ dialog.dlgprep{width:min(1080px,calc(100vw - 24px))}
 .stnow,.stnext,.stlim{display:block} .stnow{font-size:20px;font-weight:600;color:var(--ink)} .stnext{margin-top:4px;font-size:14px} .stlim{margin-top:8px}
 .prbef::before,.praft::before{content:"";position:absolute;top:-3px;bottom:-3px;width:3px;border-radius:2px;background:var(--accent)}
 .prbef::before{left:-5px} .praft::before{right:-5px}
+.dlghead h3.nxname{font-size:24px}
+.nxgrid{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.nxtile{padding:8px 13px;border:1px solid var(--line);border-left:5px solid hsl(var(--h) 45% 42%);border-radius:7px;font:600 14px var(--mono)}
+.nxtile.on{background:hsl(var(--h) 45% 42%);border-color:hsl(var(--h) 45% 42%);color:#fff}
+.tplrow{display:flex;flex-wrap:wrap;gap:10px 16px;margin-top:12px}
+.tplrow input{width:80px}
 .prghost{position:fixed;z-index:40;pointer-events:none;opacity:.9;background:hsl(var(--h) 45% 42%);color:#fff;padding:5px 12px}
 .prpop{position:fixed;z-index:35;min-width:200px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.3);padding:4px}
 .prpop.hidden{display:none}
